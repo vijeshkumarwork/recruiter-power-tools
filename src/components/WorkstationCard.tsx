@@ -113,14 +113,14 @@ async function computeDigest(loginCode: string, passcode: string): Promise<strin
 
 interface WorkstationCardProps {
   focusSignal: number;
-  signedOutNotice: boolean;
+  logoutNotice: string | null;
   onClearNotice: () => void;
   onLoginSuccess: (username: string) => void;
 }
 
 export function WorkstationCard({
   focusSignal,
-  signedOutNotice,
+  logoutNotice,
   onClearNotice,
   onLoginSuccess,
 }: WorkstationCardProps) {
@@ -149,7 +149,7 @@ export function WorkstationCard({
   const handlePinChange = (index: number, rawValue: string) => {
     const digitsOnly = rawValue.replace(/\D/g, '');
     setError(null);
-    if (signedOutNotice) onClearNotice();
+    if (logoutNotice) onClearNotice();
 
     if (!digitsOnly) {
       const next = [...pin];
@@ -264,13 +264,13 @@ export function WorkstationCard({
         <Lock className="w-[16px] h-[16px] text-slate-400 stroke-[1.75] mt-0.5 shrink-0" aria-hidden="true" />
       </div>
 
-      {signedOutNotice && !error && (
+      {logoutNotice && !error && (
         <p
           role="status"
           className="mt-3.5 rounded-[8px] border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-medium text-slate-600 inline-flex w-full items-center gap-1.5"
         >
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
-          <span>You&apos;ve been logged out.</span>
+          <span>{logoutNotice}</span>
         </p>
       )}
 
@@ -294,7 +294,7 @@ export function WorkstationCard({
                 onChange={(event) => {
                   setIdentifier(event.target.value);
                   if (error) setError(null);
-                  if (signedOutNotice) onClearNotice();
+                  if (logoutNotice) onClearNotice();
                 }}
                 placeholder="Enter your ID or email"
                 className="w-full bg-transparent text-[13.5px] text-[#131b2e] placeholder:text-slate-400 outline-none"

@@ -1,10 +1,16 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { CommandCenterFrame } from './components/CommandCenterFrame';
 import { FeatureStrip } from './components/FeatureStrip';
 import { InteractiveModals, type ActiveModal } from './components/InteractiveModals';
+import { LockScreenOverlay } from './components/LockScreenOverlay';
 import { Navbar } from './components/Navbar';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import { WorkstationCard } from './components/WorkstationCard';
+import {
+  clearSessionGuardStorage,
+  resetSessionActivity,
+  useInactivityGuard,
+} from './hooks/useInactivityGuard';
 
 const SESSION_KEY = 'rp_workstation_user';
 
@@ -18,9 +24,35 @@ function readStoredUser(): string | null {
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<string | null>(() => readStoredUser());
-  const [signedOutNotice, setSignedOutNotice] = useState(false);
+  const [logoutNotice, setLogoutNotice] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [loginFocusSignal, setLoginFocusSignal] = useState(0);
+
+  const performLogout = useCallback((notice: string) => {
+    try {
+      window.sessionStorage.removeItem(SESSION_KEY);
+    } catch {
+      // Ignore sessionStorage failures
+    }
+    clearSessionGuardStorage();
+    setActiveModal(null);
+    setCurrentUser(null);
+    setLogoutNotice(notice);
+    setLoginFocusSignal((count) => count + 1);
+  }, []);
+
+  const handleManualLogout = useCallback(() => {
+    performLogout("You've been logged out.");
+  }, [performLogout]);
+
+  const handleAutoLogout = useCallback(() => {
+    performLogout('Logged out after 1 hour of inactivity.');
+  }, [performLogout]);
+
+  const { isLocked, lockNow, unlockSession } = useInactivityGuard({
+    enabled: currentUser !== null,
+    onAutoLogout: handleAutoLogout,
+  });
 
   const handleLoginSuccess = (username: string) => {
     try {
@@ -28,21 +60,10 @@ export default function App() {
     } catch {
       // Ignore sessionStorage failures in restricted browsing modes
     }
-    setSignedOutNotice(false);
+    resetSessionActivity();
+    setLogoutNotice(null);
     setActiveModal(null);
     setCurrentUser(username);
-  };
-
-  const handleLogout = () => {
-    try {
-      window.sessionStorage.removeItem(SESSION_KEY);
-    } catch {
-      // Ignore sessionStorage failures
-    }
-    setActiveModal(null);
-    setCurrentUser(null);
-    setSignedOutNotice(true);
-    setLoginFocusSignal((count) => count + 1);
   };
 
   const handleFocusLogin = () => {
@@ -54,16 +75,17 @@ export default function App() {
       <>
         <WorkspaceShell
           username={currentUser}
-          onLogout={handleLogout}
-          onExpandCommandCenter={() => setActiveModal({ type: 'demo' })}
+          isLocked={isLocked}
+          onLockNow={lockNow}
+          onLogout={handleManualLogout}
         />
-        <InteractiveModals
-          modal={activeModal}
-          isAuthenticated={true}
-          onClose={() => setActiveModal(null)}
-          onOpenModal={setActiveModal}
-          onFocusLogin={handleFocusLogin}
-        />
+        {isLocked && (
+          <LockScreenOverlay
+            username={currentUser}
+            onUnlock={unlockSession}
+            onLogout={handleManualLogout}
+          />
+        )}
       </>
     );
   }
@@ -94,8 +116,8 @@ export default function App() {
             <div className="mt-6">
               <WorkstationCard
                 focusSignal={loginFocusSignal}
-                signedOutNotice={signedOutNotice}
-                onClearNotice={() => setSignedOutNotice(false)}
+                logoutNotice={logoutNotice}
+                onClearNotice={() => setLogoutNotice(null)}
                 onLoginSuccess={handleLoginSuccess}
               />
             </div>
