@@ -1,0 +1,6 @@
+{
+  "name": "Recruiter Powertools",
+  "description": "Where top talent meets smart recruiting. AI recruiting command center and workstation login portal by Vijesh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

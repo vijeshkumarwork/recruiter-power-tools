@@ -1,0 +1,256 @@
+export type NavKey = 'platform' | 'solutions' | 'pricing' | 'resources';
+
+export type FeatureKey =
+  | 'simplified-jd'
+  | 'boolean-assist'
+  | 'xray-search'
+  | 'raw-resume-to-skills'
+  | 'spreadsheet-reporting'
+  | 'auto-interview-reminder';
+
+export interface NavItem {
+  key: NavKey;
+  label: string;
+  heading: string;
+  summary: string;
+  highlights: Array<{
+    title: string;
+    detail: string;
+  }>;
+}
+
+export interface FeatureItem {
+  key: FeatureKey;
+  title: string;
+  subtitle: string;
+  description: string;
+  bullets: string[];
+  metricLabel: string;
+}
+
+export interface WalkthroughStage {
+  id: string;
+  step: string;
+  title: string;
+  duration: string;
+  description: string;
+  focusLabel: string;
+  highlightBox: string;
+}
+
+export const COMMAND_CENTER_IMAGE = `${import.meta.env.BASE_URL}assets/aistudio/9c71b771-db27-44d6-89bd-c17243398af2_c13cf71a.jpeg`;
+
+export const NAV_ITEMS: NavItem[] = [
+  {
+    key: 'platform',
+    label: 'Platform',
+    heading: 'Unified AI Recruiting Command Center',
+    summary:
+      'Move from raw hiring brief to booked interview inside one workspace designed for high-velocity talent teams.',
+    highlights: [
+      {
+        title: 'Structured Job Briefs',
+        detail: 'Turn rough hiring manager notes into weighted technical skills, location bands, and must-have criteria.',
+      },
+      {
+        title: 'Dual Pool Discovery',
+        detail: 'Search your 45k+ internal talent pool alongside parsed inbound applications simultaneously.',
+      },
+      {
+        title: 'Semantic Candidate Ranking',
+        detail: 'Compare project depth and architecture overlap rather than brittle exact-keyword matches.',
+      },
+      {
+        title: 'Direct Channel Outreach',
+        detail: 'Launch tailored WhatsApp messages and Outlook interview invites with delivery and open tracking.',
+      },
+    ],
+  },
+  {
+    key: 'solutions',
+    label: 'Solutions',
+    heading: 'Built for Modern Hiring Workflows',
+    summary:
+      'Adapt sourcing depth, scoring rubrics, and outreach templates to match how your team fills critical roles.',
+    highlights: [
+      {
+        title: 'Technical & Engineering Hiring',
+        detail: 'Surface backend, cloud, FastAPI, and AI engineers across GitHub, LinkedIn, and niche job boards.',
+      },
+      {
+        title: 'Executive & Agency Desks',
+        detail: 'Export structured candidate shortlists straight to client-ready spreadsheets in one click.',
+      },
+      {
+        title: 'High-Volume Inbound Screening',
+        detail: 'Parse hundreds of daily applications automatically and focus recruiter calls on top matches.',
+      },
+    ],
+  },
+  {
+    key: 'pricing',
+    label: 'Pricing',
+    heading: 'Clear Seat-Based Workstation Plans',
+    summary:
+      'Start with a single recruiter workstation or equip an entire hub with shared talent databases and reporting.',
+    highlights: [
+      {
+        title: 'Solo Recruiter',
+        detail: 'Includes Simplified JD, Boolean Assist, X-Ray Search, and spreadsheet exports for one seat.',
+      },
+      {
+        title: 'Growth Team',
+        detail: 'Adds Auto Resume Match, WhatsApp Integration, Outlook email sync, and shared hub pipelines.',
+      },
+      {
+        title: 'Enterprise Hub',
+        detail: 'Custom ATS connectors, SSO workstation provisioning, dedicated rate limits, and SLA support.',
+      },
+    ],
+  },
+  {
+    key: 'resources',
+    label: 'Resources',
+    heading: 'Playbooks & Recruiter Guides',
+    summary:
+      'Practical references for cleaner boolean queries, faster shortlisting, and higher candidate response rates.',
+    highlights: [
+      {
+        title: 'X-Ray Search Query Library',
+        detail: 'Ready-to-use cross-platform templates for software engineering, data, and product design roles.',
+      },
+      {
+        title: 'WhatsApp Outreach Etiquette',
+        detail: 'Concise first-touch scripts that convert passive candidates into scheduled screening calls.',
+      },
+      {
+        title: 'Workstation Onboarding Guide',
+        detail: 'Set up recruiter IDs, 6-digit access PINs, and automated interview reminders in under ten minutes.',
+      },
+    ],
+  },
+];
+
+export const FEATURE_ITEMS: FeatureItem[] = [
+  {
+    key: 'simplified-jd',
+    title: 'Simplified JD',
+    subtitle: 'Instant AI profiling & criteria',
+    description:
+      'Convert lengthy job descriptions or quick stakeholder calls into clean, structured briefs with prioritized skill tags and experience criteria.',
+    bullets: [
+      'Auto-extract core skills, stack equivalents, and role seniority',
+      'Separate mandatory requirements from nice-to-have signals',
+      'Reuse approved profiles directly inside search and resume scoring',
+    ],
+    metricLabel: 'Role brief ready in under 30 seconds',
+  },
+  {
+    key: 'boolean-assist',
+    title: 'Boolean Assist',
+    subtitle: 'Smart search operator generator',
+    description:
+      'Describe the ideal candidate in plain language and generate clean, accurate boolean strings packed with synonyms and role title variations.',
+    bullets: [
+      'Eliminates unbalanced parentheses and syntax errors automatically',
+      'Expands stack abbreviations, frameworks, and regional titles',
+      'Ready to copy into LinkedIn, GitHub, portals, or X-Ray Search',
+    ],
+    metricLabel: 'Zero manual boolean debugging',
+  },
+  {
+    key: 'xray-search',
+    title: 'X-Ray Search',
+    subtitle: 'Deep search across 14+ public platforms',
+    description:
+      'Combine internal database lookups with precision cross-platform public searches to reach passive candidates missed by job boards.',
+    bullets: [
+      'Searches talent pools, inbound portals, GitHub, LinkedIn, and more',
+      'Pairs smoothly with Boolean Assist to broaden high-signal recall',
+      'Deduplicates returning candidates automatically across sources',
+    ],
+    metricLabel: '45k+ talent pool indexed alongside 14+ platforms',
+  },
+  {
+    key: 'raw-resume-to-skills',
+    title: 'Raw Resume to Skills',
+    subtitle: 'Auto-extract skill dashboards',
+    description:
+      'Turn messy PDF or Word resumes into clean, scannable skill matrices showing primary stack strength, tenure, and semantic role fit.',
+    bullets: [
+      'Parses unstructured layouts into standardized skill breakdowns',
+      'Highlights exact matches against your active Simplified JD criteria',
+      'Lets you compare shortlisted candidates side by side in seconds',
+    ],
+    metricLabel: '1,420 candidates analyzed per hub day',
+  },
+  {
+    key: 'spreadsheet-reporting',
+    title: 'Spreadsheet Reporting',
+    subtitle: '1-click candidate data export',
+    description:
+      'Export clean, hiring-manager-ready trackers with match scores, extracted skills, contact status, and pipeline notes in a single click.',
+    bullets: [
+      'No manual copy-pasting from resumes or outreach threads',
+      'Consistent columns formatted for Excel and Google Sheets',
+      'Great for daily standups, agency submissions, and weekly reviews',
+    ],
+    metricLabel: 'Shareable shortlist tracker in one click',
+  },
+  {
+    key: 'auto-interview-reminder',
+    title: 'Auto Interview Reminder',
+    subtitle: 'Automated WhatsApp & SMS reminders',
+    description:
+      'Keep candidates informed with polite, timely nudges before every screening or panel interview across WhatsApp and SMS.',
+    bullets: [
+      'Sends day-before and same-day reminders with meeting details',
+      'Tracks delivered and confirmed replies alongside Outlook invites',
+      'Cuts down last-minute reschedules and avoidable no-shows',
+    ],
+    metricLabel: 'Automated reminders via WhatsApp and SMS',
+  },
+];
+
+export const WALKTHROUGH_STAGES: WalkthroughStage[] = [
+  {
+    id: 'brief',
+    step: '01',
+    title: 'Job Brief & Role Profiling',
+    duration: '0:00 – 0:28',
+    description:
+      'Drop in a role description for Senior Software Engineer (Bengaluru, Full-Time) and extract structured signals such as Python, Cloud, FastAPI, and System Design.',
+    focusLabel: 'Left stage · Job Brief',
+    highlightBox: 'left-[3.5%] top-[30%] w-[19.5%] h-[56%]',
+  },
+  {
+    id: 'search',
+    step: '02',
+    title: 'Database & Application Search',
+    duration: '0:28 – 0:58',
+    description:
+      'Run simultaneous discovery across 45k+ internal talent records, 142 parsed inbound portal applications, and 14+ public sourcing platforms including GitHub and LinkedIn.',
+    focusLabel: 'Center-left stage · Sourcing Radar',
+    highlightBox: 'left-[26%] top-[33%] w-[24%] h-[62%]',
+  },
+  {
+    id: 'scoring',
+    step: '03',
+    title: 'AI Match & Semantic Scoring',
+    duration: '0:58 – 1:30',
+    description:
+      'Rank every matched profile with semantic fit percentages—surfacing Arjun K. (98.4%, 9.8/10), Ananya R. (96.2%), and Rohan S. (94.8%) ready for review.',
+    focusLabel: 'Center-right stage · Match Score',
+    highlightBox: 'left-[52%] top-[30%] w-[20%] h-[65%]',
+  },
+  {
+    id: 'outreach',
+    step: '04',
+    title: '1-Click Candidate Outreach',
+    duration: '1:30 – 2:00',
+    description:
+      'Trigger personalized WhatsApp messages and Outlook interview invitations directly from the shortlist with delivery and open confirmation tracked in one flow.',
+    focusLabel: 'Right stage · Candidate Outreach',
+    highlightBox: 'left-[76%] top-[31%] w-[20.5%] h-[57%]',
+  },
+];
