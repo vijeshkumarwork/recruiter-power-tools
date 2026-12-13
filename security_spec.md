@@ -7,6 +7,8 @@
 - **Terminal State Protection:** Non-admin users may edit only their contact details (`fullName`, `whatsapp`, `company`, `linkedinUrl`, `note`, `updatedAt`) while `existing().status == 'pending'`. Once `status` becomes `approved`, `declined`, or `revoked`, only an admin may modify the record.
 - **`/settings/{settingId}` (Non-PII configuration):** Strictly allows single-document `get` for `settingId == 'portal'`. `list` and `delete` are denied. Only verified admins may `create` or `update`, enforcing strict allowlisted WhatsApp URL prefixes (`https://chat.whatsapp.com/`, `https://whatsapp.com/channel/`, `https://wa.me/`).
 - **`/admins/{adminId}` (Trusted privilege registry):** Single-document `get` allowed for `isOwner(adminId)` or `isAdmin()`. Writes restricted exclusively to the verified bootstrap admin.
+- **`/users/{userId}/savedJds/{briefId}` (User-isolated Saved JD Stacks):** Strictly accessible (`get`, `list`, `create`, `update`, `delete`) only by the verified owner (`request.auth.uid == userId && resource.data.uid == request.auth.uid`). Enforces strict key allowlists, immutable `id`/`uid`/`createdAt`, `request.time` timestamps, and combined text size cap (`<= 25000` bytes).
+- **`/users/{userId}/jdUsage/{monthKey}` (Tamper-resistant Monthly PDF Quota):** Strictly isolated to verified owner (`request.auth.uid == userId`). Enforces `YYYY-MM` key format, `count == 1` on create, monotonic `count == existing().count + 1 && count <= 50` on update, and `allow list: if false; allow delete: if false` so users cannot reset or bypass the 50/month PDF download cap.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 
@@ -24,3 +26,6 @@
 12. **Admin Registry Poisoning:** Non-bootstrap user creates `/admins/{attackerUid}` → MUST deny.
 13. **Oversized Document ID Poisoning:** Request targeting `/users/<200-char-invalid-id!@#>` → MUST deny.
 14. **Terminal State Mutation by Non-Admin:** Declined/revoked user attempts to edit `note` or `fullName` → MUST deny.
+15. **Oversized Saved Brief Payload:** User attempts to save `/users/{uid}/savedJds/{id}` with `jdText.size() + briefMarkdown.size() > 25000` → MUST deny.
+16. **Monthly PDF Quota Bypass / Reset:** User attempts to decrement `count`, set `count: 51`, or `delete` `/users/{uid}/jdUsage/2026-12` → MUST deny.
+

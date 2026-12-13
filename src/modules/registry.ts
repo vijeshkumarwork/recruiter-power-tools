@@ -25,7 +25,7 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     id: 'simplified-jd',
     order: 2,
     title: 'Simplified JD',
-    status: 'planned',
+    status: 'active',
     accentTone: 'bg-violet-50 text-violet-600',
     component: SimplifiedJdModule,
   },

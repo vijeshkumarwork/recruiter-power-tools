@@ -193,12 +193,114 @@
         }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "SavedJdBrief": {
+      "title": "SavedJdBrief",
+      "description": "Saved 6-stage Simplified JD brief stored per user with strict size cap (max 25 KB total text, max 50 briefs per user).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Document ID matching the saved brief ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the parent user document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "User-chosen filename for the saved brief and PDF export.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "jdText": {
+          "type": "string",
+          "description": "Original pasted job description text.",
+          "minLength": 30,
+          "maxLength": 18000
+        },
+        "briefMarkdown": {
+          "type": "string",
+          "description": "Generated 6-stage recruiter brief markdown.",
+          "minLength": 10,
+          "maxLength": 12000
+        },
+        "byteSize": {
+          "type": "integer",
+          "description": "Combined UTF-8 byte size of jdText and briefMarkdown (40 to 25000 bytes)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable Firestore creation server Timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore last-update server Timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "fileName",
+        "jdText",
+        "briefMarkdown",
+        "byteSize",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyPdfUsage": {
+      "title": "MonthlyPdfUsage",
+      "description": "Monthly per-user single-PDF download counter capped strictly at 50 per calendar month.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the parent user document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthKey": {
+          "type": "string",
+          "description": "Calendar month key in YYYY-MM format matching the document ID.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^20[0-9]{2}-(0[1-9]|1[0-2])$"
+        },
+        "count": {
+          "type": "integer",
+          "description": "Monotonically increasing monthly PDF download count (1 to 50)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore last-update server Timestamp."
+        }
+      },
+      "required": ["uid", "monthKey", "count", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "Recruiter access profiles isolated to owner single-doc reads and admin review."
+    },
+    "/users/{userId}/savedJds/{briefId}": {
+      "schema": { "$ref": "#/entities/SavedJdBrief" },
+      "description": "Per-user saved Simplified JD stacks (max 50 docs, max 25 KB payload per doc)."
+    },
+    "/users/{userId}/jdUsage/{monthKey}": {
+      "schema": { "$ref": "#/entities/MonthlyPdfUsage" },
+      "description": "Per-user monthly PDF download quota counter (max 50 downloads per YYYY-MM month, non-deletable)."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PortalSettings" },

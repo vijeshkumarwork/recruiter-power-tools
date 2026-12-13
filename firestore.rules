@@ -13,6 +13,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidMonthKey(monthKey) {
+      return monthKey is string && monthKey.size() == 7 && monthKey.matches('^20[0-9]{2}-(0[1-9]|1[0-2])$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -233,6 +237,67 @@ service cloud.firestore {
       && data.createdAt == request.time;
     }
 
+    function isValidSavedJdBrief(data, userId, briefId) {
+      return data.keys().hasAll([
+        'id',
+        'uid',
+        'fileName',
+        'jdText',
+        'briefMarkdown',
+        'byteSize',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'uid',
+        'fileName',
+        'jdText',
+        'briefMarkdown',
+        'byteSize',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == briefId
+      && isValidId(data.id)
+      && data.uid is string
+      && data.uid == userId
+      && data.uid == request.auth.uid
+      && isValidId(data.uid)
+      && data.fileName is string
+      && data.fileName.size() >= 1
+      && data.fileName.size() <= 120
+      && data.jdText is string
+      && data.jdText.size() >= 30
+      && data.jdText.size() <= 18000
+      && data.briefMarkdown is string
+      && data.briefMarkdown.size() >= 10
+      && data.briefMarkdown.size() <= 12000
+      && data.byteSize is int
+      && data.byteSize >= 40
+      && data.byteSize <= 25000
+      && (data.jdText.size() + data.briefMarkdown.size()) <= 25000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlyPdfUsage(data, userId, monthKey) {
+      return data.keys().hasAll(['uid', 'monthKey', 'count', 'updatedAt'])
+      && data.keys().hasOnly(['uid', 'monthKey', 'count', 'updatedAt'])
+      && data.uid is string
+      && data.uid == userId
+      && data.uid == request.auth.uid
+      && isValidId(data.uid)
+      && data.monthKey is string
+      && data.monthKey == monthKey
+      && isValidMonthKey(data.monthKey)
+      && data.count is int
+      && data.count >= 1
+      && data.count <= 50
+      && data.updatedAt is timestamp;
+    }
+
     // ---------- Collections ----------
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -249,6 +314,65 @@ service cloud.firestore {
         && (isValidPendingProfileEdit(userId) || isValidAdminUserReview());
 
       allow delete: if isAdmin() && isValidId(userId);
+
+      match /savedJds/{briefId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(briefId) && isOwner(userId);
+        allow list: if isVerified() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(briefId)
+          && isOwner(userId)
+          && isValidSavedJdBrief(incoming(), userId, briefId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(briefId)
+          && isOwner(userId)
+          && isValidSavedJdBrief(incoming(), userId, briefId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fileName',
+            'jdText',
+            'briefMarkdown',
+            'byteSize',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(briefId) && isOwner(userId);
+      }
+
+      match /jdUsage/{monthKey} {
+        allow get: if isVerified() && isValidId(userId) && isValidMonthKey(monthKey) && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidMonthKey(monthKey)
+          && isOwner(userId)
+          && isValidMonthlyPdfUsage(incoming(), userId, monthKey)
+          && incoming().count == 1
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidMonthKey(monthKey)
+          && isOwner(userId)
+          && isValidMonthlyPdfUsage(incoming(), userId, monthKey)
+          && incoming().uid == existing().uid
+          && incoming().monthKey == existing().monthKey
+          && incoming().count == existing().count + 1
+          && incoming().count <= 50
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']);
+
+        allow delete: if false;
+      }
     }
 
     match /settings/{settingId} {
