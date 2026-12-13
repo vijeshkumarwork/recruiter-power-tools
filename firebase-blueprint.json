@@ -1,0 +1,216 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Recruiter access profile with enrollment details, approval status, and optional expiry timestamp.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address.",
+          "minLength": 3,
+          "maxLength": 254,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Requester full name.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "whatsapp": {
+          "type": "string",
+          "description": "WhatsApp contact number including country code.",
+          "minLength": 7,
+          "maxLength": 24,
+          "pattern": "^[0-9+\\-\\s()]*$"
+        },
+        "company": {
+          "type": "string",
+          "description": "Company, agency, or freelance affiliation.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "linkedinUrl": {
+          "type": "string",
+          "description": "Optional public LinkedIn profile URL.",
+          "minLength": 0,
+          "maxLength": 300,
+          "pattern": "^(|https?://[^\\s]+)$"
+        },
+        "note": {
+          "type": "string",
+          "description": "Short note describing hiring focus.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "role": {
+          "type": "string",
+          "description": "Standard member role marker; admin privilege is checked strictly via trusted admin registry.",
+          "enum": ["member"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Current admin-controlled approval status.",
+          "enum": ["pending", "approved", "declined", "revoked"]
+        },
+        "neverExpires": {
+          "type": "boolean",
+          "description": "True when admin grants non-expiring access."
+        },
+        "approvedDays": {
+          "type": "integer",
+          "description": "Number of days granted on the latest approval action (0 when neverExpires is true)."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server-checked Timestamp after which approved access automatically expires."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore Timestamp recording the last admin decision."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable Firestore creation server Timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore last-update server Timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "fullName",
+        "whatsapp",
+        "company",
+        "linkedinUrl",
+        "note",
+        "role",
+        "status",
+        "neverExpires",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortalSettings": {
+      "title": "PortalSettings",
+      "description": "Non-PII workspace settings holding default approval duration and the free WhatsApp group invite link.",
+      "type": "object",
+      "properties": {
+        "defaultApprovalDays": {
+          "type": "integer",
+          "description": "Default number of trial/access days pre-filled when admin approves or extends a user (1 to 365)."
+        },
+        "autoTrialDays": {
+          "type": "integer",
+          "description": "Automatic trial days granted on verified self-signup (0 for manual approval, max 15)."
+        },
+        "whatsappGroupUrl": {
+          "type": "string",
+          "description": "Optional public WhatsApp Group, Channel, or wa.me invite URL.",
+          "minLength": 0,
+          "maxLength": 300,
+          "pattern": "^(|https://(chat\\.whatsapp\\.com|whatsapp\\.com/channel|wa\\.me)/[^\\s]+)$"
+        },
+        "whatsappButtonLabel": {
+          "type": "string",
+          "description": "Display label for the WhatsApp community join button.",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore last-update server Timestamp."
+        }
+      },
+      "required": [
+        "defaultApprovalDays",
+        "autoTrialDays",
+        "whatsappGroupUrl",
+        "whatsappButtonLabel",
+        "updatedAt"
+      ]
+    },
+    "OnboardingSettings": {
+      "title": "OnboardingSettings",
+      "description": "Signed-in-only admin WhatsApp number used to build pre-filled 1-tap verification messages on pending and expired access screens.",
+      "type": "object",
+      "properties": {
+        "adminWhatsApp": {
+          "type": "string",
+          "description": "Admin WhatsApp number including country code.",
+          "minLength": 0,
+          "maxLength": 24,
+          "pattern": "^[0-9+\\-\\s()]*$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore last-update server Timestamp."
+        }
+      },
+      "required": ["adminWhatsApp", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted database entry granting admin review access to a verified Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Admin email address.",
+          "minLength": 3,
+          "maxLength": 254,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable Firestore creation server Timestamp."
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Recruiter access profiles isolated to owner single-doc reads and admin review."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PortalSettings" },
+      "description": "Non-PII portal configuration keyed strictly at document ID 'portal'."
+    },
+    "/onboarding/{docId}": {
+      "schema": { "$ref": "#/entities/OnboardingSettings" },
+      "description": "Verified-user-only WhatsApp contact number keyed strictly at document ID 'contact'."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin UID lookup collection writable only by the verified bootstrap admin."
+    }
+  }
+}

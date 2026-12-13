@@ -1,36 +1,24 @@
-# Recruiter Powertools
+# Recruiter Powertools (by Vijesh)
 
-Modular React + Vite + Tailwind CSS recruiting workspace built **by Vijesh**.
+Modular recruiting workspace built with React, Vite, Tailwind CSS v4, Firebase Authentication, and Cloud Firestore.
 
-## Module Structure
+## Features
 
-Each of the 7 sidebar features lives in its own isolated file registered via `src/modules/registry.ts` so future builds never conflict with authentication, lock rules, or sibling tools:
+- **Email & Password Access + 15-Day Free Trial:** Clean sign-in, password reset, and registration collecting Name, WhatsApp number, Email, and Password with left-to-right human slider verification, honeypot protection, and email verification.
+- **Server-Enforced Trial Expiry:** Verified registrations automatically unlock for up to 15 days (configurable by Admin from 0–15 days), then require Admin verification in **User Access**.
+- **Admin Control & WhatsApp Relationship Flow:** Admin-only `User Access` panel to approve, extend (`+7d` / `+30d`), revoke, or remove accounts, reach users via 1-click WhatsApp / call links, and configure a free WhatsApp community invite button.
+- **Workspace Protection:** Non-admin trial sessions include selection/print deterrence, license watermarking, an automatic 15-minute inactivity lock screen, and 1-hour auto sign-out.
+- **Collapsible 7-Tool Workspace:** Modular workspace under `src/modules/` (`Home`, `Simplified JD`, `Boolean Assist`, `X-Ray Search`, `Raw Resume to Skills`, `Spreadsheet Reporting`, `Auto Interview Reminder`).
 
-1. `src/modules/HomeModule.tsx` — Home empty workspace canvas (active)
-2. `src/modules/SimplifiedJdModule.tsx` — Simplified JD (ready to build)
-3. `src/modules/BooleanAssistModule.tsx` — Boolean Assist (ready to build)
-4. `src/modules/XRaySearchModule.tsx` — X-Ray Search (ready to build)
-5. `src/modules/RawResumeModule.tsx` — Raw Resume to Skills (ready to build)
-6. `src/modules/SpreadsheetReportingModule.tsx` — Spreadsheet Reporting (ready to build)
-7. `src/modules/InterviewReminderModule.tsx` — Auto Interview Reminder (ready to build)
+## Firebase Setup Notes
 
-Core shell and session files:
-- `src/components/WorkstationCard.tsx` — Sign-in card
-- `src/components/WorkspaceShell.tsx` — Collapsible 20% left sidebar shell
-- `src/hooks/useInactivityGuard.ts` — 15-minute lock and 1-hour auto-logout timers
-- `src/components/LockScreenOverlay.tsx` — Blurred session lock screen
+1. In Firebase Console (`opportune-gamma-b01dl`), enable **Email/Password** under **Authentication → Sign-in method**.
+2. Sign in with the admin account (`vijeshkumar.work@gmail.com`)—after creating and verifying it once if needed—to open **User Access** in the left sidebar and add your WhatsApp number and optional group invite link.
 
 ## Local Development
 
 ```bash
 npm install
 npm run dev
-```
-
-## Build for Production
-
-```bash
 npm run build
 ```
-
-> **Note:** Workstation access and screen-lock verification currently run on the client so the project builds cleanly as a static frontend. Upgrade to server-side authentication when onboarding production multi-user accounts.

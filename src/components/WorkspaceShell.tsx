@@ -1,26 +1,58 @@
-import { useEffect, useState } from 'react';
-import { Lock, LogOut, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { Lock, LogOut, PanelLeftClose, PanelLeftOpen, Users } from 'lucide-react';
+import type { PortalSettings } from '../lib/accessService';
+import { safeWhatsAppGroupUrl } from '../lib/validation';
+import { AdminAccessModule } from '../modules/AdminAccessModule';
 import { ModuleIcon } from '../modules/ModuleIcon';
 import { getModuleById, MODULES_REGISTRY } from '../modules/registry';
 import type { ModuleId } from '../modules/types';
 import { BrandLogo } from './BrandLogo';
+import { WhatsAppGlyph } from './WhatsAppJoinButton';
+
+type ActiveView = ModuleId | 'admin-access';
 
 interface WorkspaceShellProps {
   username: string;
+  userEmail: string;
+  isAdmin: boolean;
+  accessSubtitle: string | null;
+  portalSettings: PortalSettings;
+  adminWhatsApp: string;
+  onPortalSettingsChange: (next: PortalSettings) => void;
+  onAdminWhatsAppChange: (next: string) => void;
   isLocked: boolean;
   onLockNow: () => void;
   onLogout: () => void;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
 export function WorkspaceShell({
   username,
+  userEmail,
+  isAdmin,
+  accessSubtitle,
+  portalSettings,
+  adminWhatsApp,
+  onPortalSettingsChange,
+  onAdminWhatsAppChange,
   isLocked,
   onLockNow,
   onLogout,
 }: WorkspaceShellProps) {
-  const [activeModuleId, setActiveModuleId] = useState<ModuleId>('home');
+  const [activeView, setActiveView] = useState<ActiveView>('home');
   const [desktopToolsOpen, setDesktopToolsOpen] = useState(true);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isAdmin && activeView === 'admin-access') {
+      setActiveView('home');
+    }
+  }, [isAdmin, activeView]);
 
   useEffect(() => {
     if (!mobileToolsOpen) return;
@@ -31,25 +63,49 @@ export function WorkspaceShell({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileToolsOpen]);
 
-  const activeModule = getModuleById(activeModuleId);
+  const activeModule = getModuleById(activeView === 'admin-access' ? 'home' : activeView);
   const ActiveModuleComponent = activeModule.component;
+  const breadcrumbTitle =
+    activeView === 'admin-access' ? 'User Access' : activeView !== 'home' ? activeModule.title : null;
+  const safeWhatsAppUrl = safeWhatsAppGroupUrl(portalSettings.whatsappGroupUrl);
 
-  const handleSelectModule = (id: ModuleId) => {
-    setActiveModuleId(id);
+  const handleSelectView = (view: ActiveView) => {
+    setActiveView(view);
     setMobileToolsOpen(false);
   };
 
-  const navList = (
+  // Enterprise anti-copy deterrence for non-admin users (preserves typing/selection inside inputs)
+  const handleProtectedContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (isAdmin || isEditableTarget(event.target)) return;
+    event.preventDefault();
+  };
+
+  const handleProtectedKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isAdmin) return;
+    const key = event.key.toLowerCase();
+    const hasModifier = event.ctrlKey || event.metaKey;
+    if (!hasModifier) return;
+    if (key === 'u' || key === 's' || key === 'p') {
+      event.preventDefault();
+      return;
+    }
+    if ((key === 'c' || key === 'a') && !isEditableTarget(event.target)) {
+      event.preventDefault();
+    }
+  };
+
+  const renderNavList = (interactive: boolean) => (
     <nav aria-label="Workspace features" className="flex-1 overflow-y-auto px-2.5 pt-1 pb-4">
       <ul className="space-y-1">
         {MODULES_REGISTRY.map((mod) => {
-          const isActive = mod.id === activeModuleId;
+          const isActive = mod.id === activeView;
           return (
             <li key={mod.id}>
               <button
                 type="button"
+                tabIndex={interactive ? 0 : -1}
                 aria-current={isActive ? 'page' : undefined}
-                onClick={() => handleSelectModule(mod.id)}
+                onClick={() => handleSelectView(mod.id)}
                 className={`w-full rounded-full px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40 ${
                   isActive
                     ? 'bg-[#dce8fc] text-[#1a47a8] font-semibold'
@@ -67,15 +123,65 @@ export function WorkspaceShell({
           );
         })}
       </ul>
+
+      {isAdmin && (
+        <div className="mt-4 pt-3 border-t border-slate-200/75">
+          <button
+            type="button"
+            tabIndex={interactive ? 0 : -1}
+            aria-current={activeView === 'admin-access' ? 'page' : undefined}
+            onClick={() => handleSelectView('admin-access')}
+            className={`w-full rounded-full px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40 ${
+              activeView === 'admin-access'
+                ? 'bg-[#dce8fc] text-[#1a47a8] font-semibold'
+                : 'text-slate-700 hover:bg-[#e4ecf8] font-medium'
+            }`}
+          >
+            <Users className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+            <span className="text-[13.5px] leading-snug truncate flex-1">User Access</span>
+          </button>
+        </div>
+      )}
     </nav>
+  );
+
+  const renderSidebarFooter = (interactive: boolean, closeMobileFirst: boolean) => (
+    <div className="p-2.5 border-t border-slate-200/70 shrink-0 space-y-1">
+      {!isAdmin && safeWhatsAppUrl && (
+        <a
+          href={safeWhatsAppUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          tabIndex={interactive ? 0 : -1}
+          className="w-full rounded-full px-3.5 py-2 flex items-center gap-2.5 text-[13px] font-medium text-[#166534] hover:bg-[#e1f4e8] transition-colors whitespace-nowrap"
+        >
+          <WhatsAppGlyph className="w-4 h-4 shrink-0" />
+          <span className="truncate">WhatsApp group</span>
+        </a>
+      )}
+      <button
+        type="button"
+        tabIndex={interactive ? 0 : -1}
+        onClick={() => {
+          if (closeMobileFirst) setMobileToolsOpen(false);
+          onLockNow();
+        }}
+        className="w-full rounded-full px-3.5 py-2.5 flex items-center gap-2.5 text-[13px] font-medium text-slate-600 hover:text-[#131b2e] hover:bg-[#e4ecf8] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40"
+      >
+        <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span>Lock screen</span>
+      </button>
+    </div>
   );
 
   return (
     <div
       aria-hidden={isLocked || undefined}
+      onContextMenu={handleProtectedContextMenu}
+      onKeyDown={handleProtectedKeyDown}
       className={`min-h-screen flex bg-white text-[#131b2e] transition-[filter] duration-200 ${
-        isLocked ? 'blur-[10px] pointer-events-none select-none' : ''
-      }`}
+        !isAdmin ? 'rp-protected' : ''
+      } ${isLocked ? 'blur-[10px] pointer-events-none select-none' : ''}`}
     >
       {/* Desktop collapsible 20% left sidebar */}
       <aside
@@ -104,19 +210,8 @@ export function WorkspaceShell({
             </button>
           </div>
 
-          {navList}
-
-          <div className="p-2.5 border-t border-slate-200/70 shrink-0">
-            <button
-              type="button"
-              tabIndex={desktopToolsOpen ? 0 : -1}
-              onClick={onLockNow}
-              className="w-full rounded-full px-3.5 py-2.5 flex items-center gap-2.5 text-[13px] font-medium text-slate-600 hover:text-[#131b2e] hover:bg-[#e4ecf8] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40"
-            >
-              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Lock screen</span>
-            </button>
-          </div>
+          {renderNavList(desktopToolsOpen)}
+          {renderSidebarFooter(desktopToolsOpen, false)}
         </div>
       </aside>
 
@@ -146,30 +241,16 @@ export function WorkspaceShell({
               </button>
             </div>
 
-            {navList}
-
-            <div className="p-2.5 border-t border-slate-200/70 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileToolsOpen(false);
-                  onLockNow();
-                }}
-                className="w-full rounded-full px-3.5 py-2.5 flex items-center gap-2.5 text-[13px] font-medium text-slate-600 hover:text-[#131b2e] hover:bg-[#e4ecf8] transition-colors cursor-pointer"
-              >
-                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Lock screen</span>
-              </button>
-            </div>
+            {renderNavList(true)}
+            {renderSidebarFooter(true, true)}
           </aside>
         </div>
       )}
 
       {/* Main empty-ready workspace canvas (80% open / 100% when tools bar is closed) */}
-      <div className="flex-1 min-w-0 flex flex-col bg-white">
+      <div className="flex-1 min-w-0 flex flex-col bg-white relative">
         <header className="sticky top-0 z-30 h-[64px] bg-white/95 backdrop-blur-sm px-4 sm:px-7 flex items-center justify-between gap-4 border-b border-slate-100">
           <div className="flex items-center gap-2.5 min-w-0">
-            {/* Open tools bar button (always visible on mobile; visible on desktop whenever sidebar is closed) */}
             <button
               type="button"
               onClick={() => setMobileToolsOpen(true)}
@@ -196,7 +277,7 @@ export function WorkspaceShell({
 
             <button
               type="button"
-              onClick={() => handleSelectModule('home')}
+              onClick={() => handleSelectView('home')}
               className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40 rounded-lg py-1"
             >
               <BrandLogo className="w-[25px] h-[25px] shrink-0" />
@@ -205,18 +286,25 @@ export function WorkspaceShell({
               </span>
             </button>
 
-            {activeModuleId !== 'home' && (
+            {breadcrumbTitle && (
               <span className="hidden sm:inline-flex items-center gap-2 text-[14px] text-slate-500 min-w-0">
                 <span className="text-slate-300" aria-hidden="true">/</span>
-                <span className="truncate font-medium text-slate-700">{activeModule.title}</span>
+                <span className="truncate font-medium text-slate-700">{breadcrumbTitle}</span>
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <span className="hidden md:inline text-[13px] font-medium text-slate-500 pr-1 truncate max-w-[140px]">
-              {username}
-            </span>
+            <div className="hidden md:flex items-baseline gap-2 pr-1 min-w-0">
+              <span className="text-[13px] font-medium text-slate-600 truncate max-w-[160px]">
+                {username}
+              </span>
+              {accessSubtitle && (
+                <span className="text-[12px] text-slate-400 tabular-nums whitespace-nowrap">
+                  · {accessSubtitle}
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={onLockNow}
@@ -237,11 +325,28 @@ export function WorkspaceShell({
           </div>
         </header>
 
-        <main className="flex-1 w-full px-5 sm:px-8 py-6">
-          <ActiveModuleComponent
-            username={username}
-            onNavigateModule={handleSelectModule}
-          />
+        <main className="flex-1 w-full px-5 sm:px-8 py-6 relative">
+          {!isAdmin && userEmail && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none fixed bottom-4 right-5 z-20 text-[11px] font-medium text-slate-400/45 tracking-wide"
+            >
+              Licensed trial · {userEmail}
+            </div>
+          )}
+          {activeView === 'admin-access' && isAdmin ? (
+            <AdminAccessModule
+              portalSettings={portalSettings}
+              adminWhatsApp={adminWhatsApp}
+              onPortalSettingsChange={onPortalSettingsChange}
+              onAdminWhatsAppChange={onAdminWhatsAppChange}
+            />
+          ) : (
+            <ActiveModuleComponent
+              username={username}
+              onNavigateModule={handleSelectView}
+            />
+          )}
         </main>
       </div>
     </div>

@@ -1,136 +1,71 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  useEffect,
-  useRef,
-  useState,
-  type ClipboardEvent,
-  type FormEvent,
-  type KeyboardEvent,
-} from 'react';
-import { AlertCircle, CheckCircle2, Lock, User } from 'lucide-react';
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  Phone,
+  User,
+} from 'lucide-react';
+import {
+  mapFirebaseAuthError,
+  savePendingProfileDraft,
+} from '../lib/accessService';
+import { auth } from '../lib/firebase';
+import {
+  EMAIL_REGEX,
+  validateProfileForm,
+  VALIDATION_LIMITS,
+} from '../lib/validation';
+import { HumanSliderChallenge } from './HumanSliderChallenge';
 
-const PIN_LENGTH = 6;
-const AUTH_NAMESPACE = 'rp-v1';
-const DEFAULT_ACCESS_DIGEST =
-  'cb4afae3d51772963dc43c8a12c0b727df746fa1c1fe30e3a71549fa647a350e';
-const ERROR_MESSAGE = 'Contact Vijesh';
-
-const SHA256_K = [
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-function fallbackSha256Hex(message: string): string {
-  const bytes = new TextEncoder().encode(message);
-  const bitLen = bytes.length * 8;
-  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
-  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-  const w = new Uint32Array(64);
-  const rotr = (value: number, bits: number) => (value >>> bits) | (value << (32 - bits));
-
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i += 1) {
-      w[i] = view.getUint32(offset + i * 4, false);
-    }
-    for (let i = 16; i < 64; i += 1) {
-      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
-      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-
-    for (let i = 0; i < 64; i += 1) {
-      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
-      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (S0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
-    }
-
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
-  }
-
-  return [h0, h1, h2, h3, h4, h5, h6, h7]
-    .map((word) => word.toString(16).padStart(8, '0'))
-    .join('');
-}
-
-async function computeDigest(loginCode: string, passcode: string): Promise<string> {
-  const payload = `${AUTH_NAMESPACE}::${loginCode}::${passcode}`;
-  if (typeof window !== 'undefined' && window.crypto?.subtle) {
-    const encoded = new TextEncoder().encode(payload);
-    const buffer = await window.crypto.subtle.digest('SHA-256', encoded);
-    return Array.from(new Uint8Array(buffer))
-      .map((byte) => byte.toString(16).padStart(2, '0'))
-      .join('');
-  }
-  return fallbackSha256Hex(payload);
-}
+type AuthMode = 'signin' | 'signup' | 'reset';
 
 interface WorkstationCardProps {
   focusSignal: number;
   logoutNotice: string | null;
+  autoTrialDays: number;
   onClearNotice: () => void;
-  onLoginSuccess: (username: string) => void;
+  onAuthActionStart?: () => void;
 }
+
+const MIN_HUMAN_FILL_MS = 1200;
 
 export function WorkstationCard({
   focusSignal,
   logoutNotice,
+  autoTrialDays,
   onClearNotice,
-  onLoginSuccess,
+  onAuthActionStart,
 }: WorkstationCardProps) {
-  const [identifier, setIdentifier] = useState('');
-  const [pin, setPin] = useState<string[]>(Array(PIN_LENGTH).fill(''));
+  const [mode, setMode] = useState<AuthMode>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [fullName, setFullName] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [honeypot, setHoneypot] = useState('');
+  const [humanVerified, setHumanVerified] = useState(false);
+  const [sliderResetCount, setSliderResetCount] = useState(0);
+
   const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const idInputRef = useRef<HTMLInputElement>(null);
-  const pinRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const signupOpenedAtRef = useRef<number>(Date.now());
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -142,103 +77,58 @@ export function WorkstationCard({
 
   useEffect(() => {
     if (focusSignal > 0) {
-      idInputRef.current?.focus();
-    }
-  }, [focusSignal]);
-
-  const handlePinChange = (index: number, rawValue: string) => {
-    const digitsOnly = rawValue.replace(/\D/g, '');
-    setError(null);
-    if (logoutNotice) onClearNotice();
-
-    if (!digitsOnly) {
-      const next = [...pin];
-      next[index] = '';
-      setPin(next);
-      return;
-    }
-
-    const next = [...pin];
-    const chars = digitsOnly.slice(0, PIN_LENGTH - index).split('');
-    chars.forEach((char, offset) => {
-      next[index + offset] = char;
-    });
-    setPin(next);
-
-    const nextFocusIndex = Math.min(index + chars.length, PIN_LENGTH - 1);
-    pinRefs.current[nextFocusIndex]?.focus();
-  };
-
-  const handlePinKeyDown = (index: number, event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Backspace') {
-      if (pin[index]) {
-        const next = [...pin];
-        next[index] = '';
-        setPin(next);
-        setError(null);
-      } else if (index > 0) {
-        event.preventDefault();
-        const next = [...pin];
-        next[index - 1] = '';
-        setPin(next);
-        pinRefs.current[index - 1]?.focus();
+      if (mode === 'signup') {
+        nameInputRef.current?.focus();
+      } else {
+        emailInputRef.current?.focus();
       }
-    } else if (event.key === 'ArrowLeft' && index > 0) {
-      event.preventDefault();
-      pinRefs.current[index - 1]?.focus();
-    } else if (event.key === 'ArrowRight' && index < PIN_LENGTH - 1) {
-      event.preventDefault();
-      pinRefs.current[index + 1]?.focus();
     }
+  }, [focusSignal, mode]);
+
+  const clearFeedback = () => {
+    if (error) setError(null);
+    if (statusMessage) setStatusMessage(null);
+    if (logoutNotice) onClearNotice();
   };
 
-  const handlePinPaste = (event: ClipboardEvent<HTMLInputElement>) => {
-    const pasted = event.clipboardData.getData('text').replace(/\D/g, '').slice(0, PIN_LENGTH);
-    if (!pasted) return;
-    event.preventDefault();
-    const next = Array(PIN_LENGTH).fill('');
-    pasted.split('').forEach((digit, idx) => {
-      next[idx] = digit;
-    });
-    setPin(next);
+  const switchMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
     setError(null);
-    const focusIndex = Math.min(pasted.length, PIN_LENGTH - 1);
-    pinRefs.current[focusIndex]?.focus();
+    setStatusMessage(null);
+    if (nextMode === 'signup') {
+      signupOpenedAtRef.current = Date.now();
+      setHumanVerified(false);
+      setSliderResetCount((c) => c + 1);
+    }
+    if (logoutNotice) onClearNotice();
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSignIn = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const trimmedId = identifier.trim();
-
-    if (!trimmedId) {
-      setError(ERROR_MESSAGE);
-      idInputRef.current?.focus();
+    const trimmedEmail = email.trim();
+    if (!EMAIL_REGEX.test(trimmedEmail)) {
+      setError('Enter a valid email address.');
+      emailInputRef.current?.focus();
       return;
     }
-
-    const firstEmpty = pin.findIndex((digit) => !digit);
-    if (firstEmpty !== -1) {
-      setError(ERROR_MESSAGE);
-      pinRefs.current[firstEmpty]?.focus();
+    if (!password) {
+      setError('Enter your password.');
       return;
     }
 
     setError(null);
+    setStatusMessage(null);
     setIsSubmitting(true);
+    onAuthActionStart?.();
 
     try {
-      const expectedDigest = (import.meta.env.VITE_ACCESS_DIGEST || DEFAULT_ACCESS_DIGEST).trim();
-      const submittedDigest = await computeDigest(trimmedId, pin.join(''));
-
-      if (!isMountedRef.current) return;
-
-      if (submittedDigest === expectedDigest) {
-        setPin(Array(PIN_LENGTH).fill(''));
-        onLoginSuccess(trimmedId);
-      } else {
-        setPin(Array(PIN_LENGTH).fill(''));
-        setError(ERROR_MESSAGE);
-        window.setTimeout(() => pinRefs.current[0]?.focus(), 0);
+      await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      if (isMountedRef.current) {
+        setPassword('');
+      }
+    } catch (authError) {
+      if (isMountedRef.current) {
+        setError(mapFirebaseAuthError(authError, 'signin'));
       }
     } finally {
       if (isMountedRef.current) {
@@ -246,6 +136,106 @@ export function WorkstationCard({
       }
     }
   };
+
+  const handleSignUp = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    // Silent anti-bot honeypot + timing guard
+    if (honeypot.trim().length > 0 || Date.now() - signupOpenedAtRef.current < MIN_HUMAN_FILL_MS) {
+      setHumanVerified(false);
+      setSliderResetCount((c) => c + 1);
+      setError('Please complete the human verification slider before submitting.');
+      return;
+    }
+
+    if (!humanVerified) {
+      setError('Drag the slider from left to right to verify you are human.');
+      return;
+    }
+
+    const trimmedEmail = email.trim();
+    const profileCheck = validateProfileForm({
+      fullName,
+      whatsapp,
+      company: '',
+      linkedinUrl: '',
+      note: '',
+    });
+
+    if (!profileCheck.valid) {
+      setError(profileCheck.error);
+      return;
+    }
+    if (!EMAIL_REGEX.test(trimmedEmail) || trimmedEmail.length > VALIDATION_LIMITS.emailMax) {
+      setError('Enter a valid email address.');
+      emailInputRef.current?.focus();
+      return;
+    }
+    if (password.length < VALIDATION_LIMITS.passwordMin) {
+      setError(`Choose a password with at least ${VALIDATION_LIMITS.passwordMin} characters.`);
+      return;
+    }
+
+    setError(null);
+    setStatusMessage(null);
+    setIsSubmitting(true);
+    onAuthActionStart?.();
+
+    try {
+      const credential = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+      savePendingProfileDraft(credential.user.uid, profileCheck.data);
+      await updateProfile(credential.user, {
+        displayName: profileCheck.data.fullName,
+      });
+      await sendEmailVerification(credential.user);
+      if (isMountedRef.current) {
+        setPassword('');
+      }
+    } catch (authError) {
+      if (isMountedRef.current) {
+        setHumanVerified(false);
+        setSliderResetCount((c) => c + 1);
+        setError(mapFirebaseAuthError(authError, 'signup'));
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handlePasswordReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmedEmail = email.trim();
+    if (!EMAIL_REGEX.test(trimmedEmail)) {
+      setError('Enter the email address linked to your account.');
+      emailInputRef.current?.focus();
+      return;
+    }
+
+    setError(null);
+    setStatusMessage(null);
+    setIsSubmitting(true);
+
+    try {
+      await sendPasswordResetEmail(auth, trimmedEmail);
+      if (isMountedRef.current) {
+        setStatusMessage('Password reset link sent. Check your inbox and spam folder.');
+      }
+    } catch (authError) {
+      if (isMountedRef.current) {
+        setError(mapFirebaseAuthError(authError, 'reset'));
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const trialTabLabel = autoTrialDays > 0 ? `Free Trial (${autoTrialDays}d)` : 'Register';
+  const signupButtonLabel =
+    autoTrialDays > 0 ? `Start ${autoTrialDays}-day free trial` : 'Register for access';
 
   return (
     <section
@@ -255,16 +245,63 @@ export function WorkstationCard({
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-[15.5px] font-semibold tracking-[-0.012em] text-[#131b2e]">
-            Workstation sign in
+            {mode === 'signin'
+              ? 'Workstation sign in'
+              : mode === 'signup'
+                ? autoTrialDays > 0
+                  ? `Start your ${autoTrialDays}-day free trial`
+                  : 'Create your account'
+                : 'Reset password'}
           </h2>
           <p className="mt-0.5 text-[12.5px] text-slate-500">
-            Use your recruiter code and 6-digit PIN to continue.
+            {mode === 'signin'
+              ? 'Sign in with your email and password.'
+              : mode === 'signup'
+                ? autoTrialDays > 0
+                  ? `Instant ${autoTrialDays}-day trial after email check, then admin verification.`
+                  : 'Register with your email and WhatsApp number.'
+                : 'We will email you a link to set a new password.'}
           </p>
         </div>
         <Lock className="w-[16px] h-[16px] text-slate-400 stroke-[1.75] mt-0.5 shrink-0" aria-hidden="true" />
       </div>
 
-      {logoutNotice && !error && (
+      {mode !== 'reset' && (
+        <div
+          role="tablist"
+          aria-label="Account mode"
+          className="mt-4 grid grid-cols-2 rounded-[10px] bg-slate-100/90 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signin'}
+            onClick={() => switchMode('signin')}
+            className={`h-[32px] rounded-[7px] text-[12.5px] font-semibold transition cursor-pointer ${
+              mode === 'signin'
+                ? 'bg-white text-[#131b2e] shadow-[0_1px_2px_rgba(19,27,46,0.08)]'
+                : 'text-slate-600 hover:text-[#131b2e]'
+            }`}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signup'}
+            onClick={() => switchMode('signup')}
+            className={`h-[32px] rounded-[7px] text-[12.5px] font-semibold transition cursor-pointer ${
+              mode === 'signup'
+                ? 'bg-white text-[#131b2e] shadow-[0_1px_2px_rgba(19,27,46,0.08)]'
+                : 'text-slate-600 hover:text-[#131b2e]'
+            }`}
+          >
+            {trialTabLabel}
+          </button>
+        </div>
+      )}
+
+      {logoutNotice && !error && !statusMessage && (
         <p
           role="status"
           className="mt-3.5 rounded-[8px] border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-medium text-slate-600 inline-flex w-full items-center gap-1.5"
@@ -274,66 +311,97 @@ export function WorkstationCard({
         </p>
       )}
 
-      <form onSubmit={handleSubmit} noValidate className="mt-4.5">
+      {statusMessage && (
+        <p
+          role="status"
+          className="mt-3.5 rounded-[8px] border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[12px] font-medium text-emerald-800 inline-flex w-full items-start gap-1.5"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{statusMessage}</span>
+        </p>
+      )}
+
+      {mode === 'signin' && (
+        <form onSubmit={handleSignIn} noValidate className="mt-4 space-y-3">
           <div>
             <label
-              htmlFor="recruiter-identifier"
-              className="block text-[12px] font-medium text-slate-600 mb-1.5"
+              htmlFor="signin-email"
+              className="block text-[12px] font-medium text-slate-600 mb-1"
             >
-              Recruiter ID
+              Email
             </label>
-            <div className="h-[42px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-3 flex items-center gap-2.5 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
-              <User className="w-[15px] h-[15px] text-slate-400 stroke-[1.8] shrink-0" aria-hidden="true" />
+            <div className="h-[40px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-3 flex items-center gap-2.5 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
+              <Mail className="w-[15px] h-[15px] text-slate-400 stroke-[1.8] shrink-0" aria-hidden="true" />
               <input
-                ref={idInputRef}
-                id="recruiter-identifier"
-                name="identifier"
-                type="text"
-                autoComplete="username"
-                value={identifier}
+                ref={emailInputRef}
+                id="signin-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                maxLength={VALIDATION_LIMITS.emailMax}
+                value={email}
                 onChange={(event) => {
-                  setIdentifier(event.target.value);
-                  if (error) setError(null);
-                  if (logoutNotice) onClearNotice();
+                  setEmail(event.target.value);
+                  clearFeedback();
                 }}
-                placeholder="Enter your ID or email"
+                placeholder="you@company.com"
                 className="w-full bg-transparent text-[13.5px] text-[#131b2e] placeholder:text-slate-400 outline-none"
               />
             </div>
           </div>
 
-          <fieldset className="mt-3.5">
-            <legend className="block text-[12px] font-medium text-slate-600 mb-1.5">
-              Access PIN
-            </legend>
-            <div className="grid grid-cols-6 gap-2">
-              {pin.map((digit, index) => (
-                <input
-                  key={index}
-                  ref={(el) => {
-                    pinRefs.current[index] = el;
-                  }}
-                  type="password"
-                  inputMode="numeric"
-                  autoComplete="current-password"
-                  maxLength={1}
-                  aria-label={`Password digit ${index + 1}`}
-                  value={digit}
-                  onChange={(event) => handlePinChange(index, event.target.value)}
-                  onKeyDown={(event) => handlePinKeyDown(index, event)}
-                  onPaste={handlePinPaste}
-                  className="h-[42px] w-full min-w-0 rounded-[9px] border border-slate-300/90 bg-[#fcfdff] text-center text-[16px] font-semibold tabular-nums text-[#131b2e] outline-none transition focus:bg-white focus:border-[#2859c5] focus:ring-3 focus:ring-[#2859c5]/12"
-                />
-              ))}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label
+                htmlFor="signin-password"
+                className="block text-[12px] font-medium text-slate-600"
+              >
+                Password
+              </label>
+              <button
+                type="button"
+                onClick={() => switchMode('reset')}
+                className="text-[11.5px] font-medium text-[#2859c5] hover:underline cursor-pointer"
+              >
+                Forgot password?
+              </button>
             </div>
-          </fieldset>
+            <div className="h-[40px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-3 flex items-center gap-2 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
+              <Lock className="w-[15px] h-[15px] text-slate-400 stroke-[1.8] shrink-0" aria-hidden="true" />
+              <input
+                id="signin-password"
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                  clearFeedback();
+                }}
+                placeholder="Enter your password"
+                className="w-full bg-transparent text-[13.5px] text-[#131b2e] placeholder:text-slate-400 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer shrink-0 p-0.5"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-[15px] h-[15px]" aria-hidden="true" />
+                ) : (
+                  <Eye className="w-[15px] h-[15px]" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
 
           {error && (
             <p
               role="alert"
-              className="mt-3 inline-flex items-center gap-1.5 text-[12.5px] font-medium text-red-600 leading-tight"
+              className="inline-flex items-start gap-1.5 text-[12.5px] font-medium text-red-600 leading-snug"
             >
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{error}</span>
             </p>
           )}
@@ -341,11 +409,231 @@ export function WorkstationCard({
           <button
             type="submit"
             disabled={isSubmitting}
-            className="mt-4 w-full h-[42px] rounded-[9px] bg-gradient-to-b from-[#2f66ec] to-[#2354d6] hover:from-[#265ce0] hover:to-[#1d49c2] active:scale-[0.99] disabled:opacity-70 text-white text-[14px] font-semibold shadow-[0_6px_16px_rgba(37,88,218,0.28)] transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5] focus-visible:ring-offset-2"
+            className="w-full h-[41px] rounded-[9px] bg-gradient-to-b from-[#2f66ec] to-[#2354d6] hover:from-[#265ce0] hover:to-[#1d49c2] active:scale-[0.99] disabled:opacity-70 text-white text-[13.5px] font-semibold shadow-[0_6px_16px_rgba(37,88,218,0.28)] transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5] focus-visible:ring-offset-2"
           >
             {isSubmitting ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
+      )}
+
+      {mode === 'signup' && (
+        <form onSubmit={handleSignUp} noValidate className="mt-4 space-y-2.5 relative">
+          {/* Anti-bot honeypot field hidden off-screen */}
+          <div aria-hidden="true" className="absolute -left-[9999px] opacity-0 pointer-events-none">
+            <label htmlFor="signup-company-fax">Company Fax</label>
+            <input
+              id="signup-company-fax"
+              name="company_fax"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              value={honeypot}
+              onChange={(event) => setHoneypot(event.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label
+                htmlFor="signup-name"
+                className="block text-[11.5px] font-medium text-slate-600 mb-1"
+              >
+                Full name
+              </label>
+              <div className="h-[38px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-2.5 flex items-center gap-2 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
+                <User className="w-[14px] h-[14px] text-slate-400 shrink-0" aria-hidden="true" />
+                <input
+                  ref={nameInputRef}
+                  id="signup-name"
+                  type="text"
+                  autoComplete="name"
+                  maxLength={VALIDATION_LIMITS.fullNameMax}
+                  value={fullName}
+                  onChange={(event) => {
+                    setFullName(event.target.value);
+                    clearFeedback();
+                  }}
+                  placeholder="Your name"
+                  className="w-full min-w-0 bg-transparent text-[13px] text-[#131b2e] placeholder:text-slate-400 outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="signup-whatsapp"
+                className="block text-[11.5px] font-medium text-slate-600 mb-1"
+              >
+                WhatsApp number
+              </label>
+              <div className="h-[38px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-2.5 flex items-center gap-2 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
+                <Phone className="w-[14px] h-[14px] text-slate-400 shrink-0" aria-hidden="true" />
+                <input
+                  id="signup-whatsapp"
+                  type="tel"
+                  autoComplete="tel"
+                  maxLength={VALIDATION_LIMITS.whatsappMax}
+                  value={whatsapp}
+                  onChange={(event) => {
+                    setWhatsapp(event.target.value);
+                    clearFeedback();
+                  }}
+                  placeholder="+91 98765 43210"
+                  className="w-full min-w-0 bg-transparent text-[13px] text-[#131b2e] placeholder:text-slate-400 outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="signup-email"
+              className="block text-[11.5px] font-medium text-slate-600 mb-1"
+            >
+              Email
+            </label>
+            <div className="h-[38px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-3 flex items-center gap-2 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
+              <Mail className="w-[14px] h-[14px] text-slate-400 shrink-0" aria-hidden="true" />
+              <input
+                ref={emailInputRef}
+                id="signup-email"
+                type="email"
+                autoComplete="email"
+                maxLength={VALIDATION_LIMITS.emailMax}
+                value={email}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  clearFeedback();
+                }}
+                placeholder="you@company.com"
+                className="w-full bg-transparent text-[13px] text-[#131b2e] placeholder:text-slate-400 outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="signup-password"
+              className="block text-[11.5px] font-medium text-slate-600 mb-1"
+            >
+              Create password
+            </label>
+            <div className="h-[38px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-3 flex items-center gap-2 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
+              <Lock className="w-[14px] h-[14px] text-slate-400 shrink-0" aria-hidden="true" />
+              <input
+                id="signup-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                  clearFeedback();
+                }}
+                placeholder="At least 6 characters"
+                className="w-full bg-transparent text-[13px] text-[#131b2e] placeholder:text-slate-400 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer shrink-0 p-0.5"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-[14px] h-[14px]" aria-hidden="true" />
+                ) : (
+                  <Eye className="w-[14px] h-[14px]" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-0.5">
+            <HumanSliderChallenge
+              verified={humanVerified}
+              resetSignal={sliderResetCount}
+              onVerifyChange={(next) => {
+                setHumanVerified(next);
+                if (next && error) setError(null);
+              }}
+            />
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="inline-flex items-start gap-1.5 text-[12px] font-medium text-red-600 leading-snug pt-0.5"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{error}</span>
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={isSubmitting || !humanVerified}
+            className="mt-1 w-full h-[40px] rounded-[9px] bg-gradient-to-b from-[#2f66ec] to-[#2354d6] hover:from-[#265ce0] hover:to-[#1d49c2] active:scale-[0.99] disabled:opacity-55 disabled:cursor-not-allowed text-white text-[13.5px] font-semibold shadow-[0_6px_16px_rgba(37,88,218,0.28)] transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5] focus-visible:ring-offset-2"
+          >
+            {isSubmitting ? 'Creating account…' : signupButtonLabel}
+          </button>
+        </form>
+      )}
+
+      {mode === 'reset' && (
+        <form onSubmit={handlePasswordReset} noValidate className="mt-4 space-y-3">
+          <div>
+            <label
+              htmlFor="reset-email"
+              className="block text-[12px] font-medium text-slate-600 mb-1"
+            >
+              Email
+            </label>
+            <div className="h-[40px] rounded-[9px] border border-slate-300/90 bg-[#fcfdff] px-3 flex items-center gap-2.5 transition focus-within:bg-white focus-within:border-[#2859c5] focus-within:ring-3 focus-within:ring-[#2859c5]/12">
+              <Mail className="w-[15px] h-[15px] text-slate-400 stroke-[1.8] shrink-0" aria-hidden="true" />
+              <input
+                ref={emailInputRef}
+                id="reset-email"
+                type="email"
+                autoComplete="email"
+                maxLength={VALIDATION_LIMITS.emailMax}
+                value={email}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  clearFeedback();
+                }}
+                placeholder="you@company.com"
+                className="w-full bg-transparent text-[13.5px] text-[#131b2e] placeholder:text-slate-400 outline-none"
+              />
+            </div>
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="inline-flex items-start gap-1.5 text-[12.5px] font-medium text-red-600 leading-snug"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{error}</span>
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="w-full h-[40px] rounded-[9px] bg-gradient-to-b from-[#2f66ec] to-[#2354d6] hover:from-[#265ce0] hover:to-[#1d49c2] disabled:opacity-70 text-white text-[13.5px] font-semibold shadow-[0_6px_16px_rgba(37,88,218,0.28)] transition cursor-pointer"
+          >
+            {isSubmitting ? 'Sending link…' : 'Send reset link'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchMode('signin')}
+            className="w-full inline-flex items-center justify-center gap-1.5 text-[12.5px] font-medium text-slate-600 hover:text-[#131b2e] py-1 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Back to sign in</span>
+          </button>
+        </form>
+      )}
     </section>
   );
 }

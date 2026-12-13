@@ -43,3 +43,22 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+.rp-protected {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.rp-protected input,
+.rp-protected textarea,
+.rp-protected [contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+@media print {
+  .rp-protected {
+    display: none !important;
+  }
+}

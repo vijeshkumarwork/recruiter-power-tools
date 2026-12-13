@@ -1,0 +1,313 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'vijeshkumar.work@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'email',
+        'fullName',
+        'whatsapp',
+        'company',
+        'linkedinUrl',
+        'note',
+        'role',
+        'status',
+        'neverExpires',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'email',
+        'fullName',
+        'whatsapp',
+        'company',
+        'linkedinUrl',
+        'note',
+        'role',
+        'status',
+        'neverExpires',
+        'approvedDays',
+        'expiresAt',
+        'reviewedAt',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == userId
+      && isValidId(data.uid)
+      && data.email is string
+      && data.email.size() >= 3
+      && data.email.size() <= 254
+      && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+      && data.fullName is string
+      && data.fullName.size() >= 2
+      && data.fullName.size() <= 100
+      && data.whatsapp is string
+      && data.whatsapp.size() >= 7
+      && data.whatsapp.size() <= 24
+      && data.whatsapp.matches('^[0-9+\\-\\s()]*$')
+      && data.company is string
+      && data.company.size() <= 100
+      && data.linkedinUrl is string
+      && data.linkedinUrl.size() <= 300
+      && data.linkedinUrl.matches('^(|https?://[^\\s]+)$')
+      && data.note is string
+      && data.note.size() <= 400
+      && data.role is string
+      && data.role == 'member'
+      && data.status is string
+      && data.status in ['pending', 'approved', 'declined', 'revoked']
+      && data.neverExpires is bool
+      && (!(data.status == 'approved' && data.neverExpires == false) || ('expiresAt' in data))
+      && (!('approvedDays' in data) || (data.approvedDays is int && data.approvedDays >= 0 && data.approvedDays <= 3650))
+      && (!('expiresAt' in data) || data.expiresAt is timestamp)
+      && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSelfTrialDays() {
+      return !exists(/databases/$(database)/documents/settings/portal)
+        || !('autoTrialDays' in get(/databases/$(database)/documents/settings/portal).data)
+        || get(/databases/$(database)/documents/settings/portal).data.autoTrialDays > 0;
+    }
+
+    function isValidSelfRegistration(data, userId) {
+      return isValidUserAccount(data, userId)
+      && data.uid == request.auth.uid
+      && data.email == request.auth.token.email
+      && data.role == 'member'
+      && data.neverExpires == false
+      && !('reviewedAt' in data)
+      && data.createdAt == request.time
+      && data.updatedAt == request.time
+      && (
+        (
+          data.status == 'pending'
+          && !('approvedDays' in data)
+          && !('expiresAt' in data)
+        )
+        || (
+          data.status == 'approved'
+          && isValidSelfTrialDays()
+          && ('approvedDays' in data)
+          && data.approvedDays is int
+          && data.approvedDays >= 1
+          && data.approvedDays <= 15
+          && ('expiresAt' in data)
+          && data.expiresAt is timestamp
+          && data.expiresAt > request.time
+          && data.expiresAt <= request.time + duration.value(15, 'd') + duration.value(12, 'h')
+        )
+      );
+    }
+
+    function isValidPendingProfileEdit(userId) {
+      return isOwner(userId)
+      && existing().status == 'pending'
+      && incoming().uid == existing().uid
+      && incoming().email == existing().email
+      && incoming().createdAt == existing().createdAt
+      && incoming().updatedAt == request.time
+      && incoming().diff(existing()).affectedKeys().hasOnly([
+        'fullName',
+        'whatsapp',
+        'company',
+        'linkedinUrl',
+        'note',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidAdminUserReview() {
+      return isAdmin()
+      && incoming().uid == existing().uid
+      && incoming().email == existing().email
+      && incoming().role == existing().role
+      && incoming().createdAt == existing().createdAt
+      && incoming().updatedAt == request.time
+      && incoming().diff(existing()).affectedKeys().hasOnly([
+        'status',
+        'neverExpires',
+        'approvedDays',
+        'expiresAt',
+        'reviewedAt',
+        'updatedAt'
+      ])
+      && (!('reviewedAt' in incoming()) || incoming().reviewedAt == request.time);
+    }
+
+    function isValidPortalSettings(data) {
+      return data.keys().hasAll([
+        'defaultApprovalDays',
+        'autoTrialDays',
+        'whatsappGroupUrl',
+        'whatsappButtonLabel',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'defaultApprovalDays',
+        'autoTrialDays',
+        'whatsappGroupUrl',
+        'whatsappButtonLabel',
+        'updatedAt'
+      ])
+      && data.defaultApprovalDays is int
+      && data.defaultApprovalDays >= 1
+      && data.defaultApprovalDays <= 365
+      && data.autoTrialDays is int
+      && data.autoTrialDays >= 0
+      && data.autoTrialDays <= 15
+      && data.whatsappGroupUrl is string
+      && data.whatsappGroupUrl.size() <= 300
+      && data.whatsappGroupUrl.matches('^(|https://(chat\\.whatsapp\\.com|whatsapp\\.com/channel|wa\\.me)/[^\\s]+)$')
+      && data.whatsappButtonLabel is string
+      && data.whatsappButtonLabel.size() >= 2
+      && data.whatsappButtonLabel.size() <= 60
+      && data.updatedAt == request.time;
+    }
+
+    function isValidOnboardingSettings(data) {
+      return data.keys().hasAll(['adminWhatsApp', 'updatedAt'])
+      && data.keys().hasOnly(['adminWhatsApp', 'updatedAt'])
+      && data.adminWhatsApp is string
+      && data.adminWhatsApp.size() <= 24
+      && data.adminWhatsApp.matches('^[0-9+\\-\\s()]*$')
+      && data.updatedAt == request.time;
+    }
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+      && data.uid is string
+      && data.uid == adminId
+      && isValidId(data.uid)
+      && data.email is string
+      && data.email.size() >= 3
+      && data.email.size() <= 254
+      && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+      && data.createdAt == request.time;
+    }
+
+    // ---------- Collections ----------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidSelfRegistration(incoming(), userId);
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && (isValidPendingProfileEdit(userId) || isValidAdminUserReview());
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'portal';
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(settingId)
+        && settingId == 'portal'
+        && isValidPortalSettings(incoming())
+        && isAdmin();
+
+      allow update: if isVerified()
+        && isValidId(settingId)
+        && settingId == 'portal'
+        && isValidPortalSettings(incoming())
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'defaultApprovalDays',
+          'autoTrialDays',
+          'whatsappGroupUrl',
+          'whatsappButtonLabel',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /onboarding/{docId} {
+      allow get: if isVerified() && isValidId(docId) && docId == 'contact';
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(docId)
+        && docId == 'contact'
+        && isValidOnboardingSettings(incoming())
+        && isAdmin();
+
+      allow update: if isVerified()
+        && isValidId(docId)
+        && docId == 'contact'
+        && isValidOnboardingSettings(incoming())
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['adminWhatsApp', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isBootstrapAdmin();
+
+      allow create: if isVerified()
+        && isValidId(adminId)
+        && isValidAdminRecord(incoming(), adminId)
+        && isBootstrapAdmin();
+
+      allow update: if false;
+      allow delete: if isBootstrapAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+  }
+}
