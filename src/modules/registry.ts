@@ -41,7 +41,7 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     id: 'xray-search',
     order: 4,
     title: 'X-Ray Search',
-    status: 'planned',
+    status: 'active',
     accentTone: 'bg-teal-50 text-teal-600',
     component: XRaySearchModule,
   },
