@@ -3,8 +3,11 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI, Type } from '@google/genai';
 import {
   checkRateLimit,
+  FALLBACK_MODEL,
+  PRIMARY_MODEL,
   streamSimplifiedJdEvents,
   validateJdInput,
 } from './server/jdBrain.ts';
@@ -63,6 +66,113 @@ app.post('/api/simplify-jd', async (req: Request, res: Response) => {
     if (!res.writableEnded) {
       res.end();
     }
+  }
+});
+
+app.post('/api/xray/parse', async (req: Request, res: Response) => {
+  const clientIp = req.ip || 'unknown';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Too many requests from this device. Please wait a minute and try again.',
+    });
+    return;
+  }
+
+  const promptText = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 2000) : '';
+  if (!promptText) {
+    res.status(400).json({ error: 'Please provide a candidate description to parse.' });
+    return;
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'GEMINI_API_KEY is not configured yet. Add it in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const parseConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        country: { type: Type.STRING, description: '2-letter ISO country code or GLOBAL' },
+        title: { type: Type.STRING, description: 'Comma-separated job titles' },
+        primarySkills: { type: Type.STRING, description: 'Comma-separated must-have skills' },
+        secondarySkills: { type: Type.STRING, description: 'Comma-separated nice-to-have skills' },
+        location: { type: Type.STRING, description: 'Comma-separated cities, states, or regions' },
+        excludeKeywords: { type: Type.STRING, description: 'Comma-separated words or roles to exclude' },
+        currentEmployer: { type: Type.STRING, description: 'Comma-separated current companies' },
+        pastEmployer: { type: Type.STRING, description: 'Comma-separated past companies' },
+        certificates: { type: Type.STRING, description: 'Comma-separated certifications' },
+        education: { type: Type.STRING, description: 'Comma-separated degrees or schools' },
+      },
+      required: [
+        'country',
+        'title',
+        'primarySkills',
+        'secondarySkills',
+        'location',
+        'excludeKeywords',
+        'currentEmployer',
+        'pastEmployer',
+        'certificates',
+        'education',
+      ],
+    },
+  };
+
+  const contents = `Parse the following recruiting request into clean structured X-Ray search fields for linkedin.
+Extract only information clearly implied or stated. For country, return the 2-letter ISO code (e.g. IN, US, UK, CA, DE, AU, SG, NL, FR, AE, IE, IL, JP, BR, PL, ES, SE, CH) or GLOBAL if unspecified.
+For list-like fields, return clean comma-separated terms without Boolean operators.
+
+Request:
+"""
+${promptText}
+"""`;
+
+  try {
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: PRIMARY_MODEL,
+        contents,
+        config: parseConfig,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/429|500|503|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+        response = await ai.models.generateContent({
+          model: FALLBACK_MODEL,
+          contents,
+          config: parseConfig,
+        });
+      } else {
+        throw err;
+      }
+    }
+
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    res.json(parsed);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const status = /429|RESOURCE_EXHAUSTED|quota/i.test(msg) ? 429 : 500;
+    res.status(status).json({
+      error:
+        status === 429
+          ? 'AI rate limit reached right now. Please wait 20-30 seconds and try again.'
+          : 'Unable to parse structured fields from description.',
+    });
   }
 });
 
