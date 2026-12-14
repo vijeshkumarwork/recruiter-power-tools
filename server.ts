@@ -28,6 +28,16 @@ import {
   parseOutreachFiles,
   runComplianceCheckWithOptionalOllama,
 } from './server/whatsappOutreachBrain.ts';
+import {
+  getSmtpRelayStatus,
+  MAX_EMAIL_UPLOAD_FILES,
+  parseEmailSourceFiles,
+  sendSingleEmailViaSmtp,
+} from './server/emailOutreachBrain.ts';
+import {
+  repairAndNormalizeEmail,
+  validateEmailLaunchQuality,
+} from './src/lib/emailOutreachCore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,10 +49,10 @@ const isProduction = !isDev;
 
 app.set('trust proxy', 1);
 const jsonSmall = express.json({ limit: '64kb' });
-const jsonExport = express.json({ limit: '5mb' });
+const jsonLarge = express.json({ limit: '10mb' });
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path === '/api/cv-match/export') {
-    jsonExport(req, res, next);
+  if (req.path === '/api/cv-match/export' || req.path === '/api/email-outreach/send-one') {
+    jsonLarge(req, res, next);
     return;
   }
   jsonSmall(req, res, next);
@@ -59,7 +69,7 @@ const cvUpload = multer({
 const outreachUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    files: MAX_OUTREACH_UPLOAD_FILES,
+    files: Math.max(MAX_OUTREACH_UPLOAD_FILES, MAX_EMAIL_UPLOAD_FILES),
     fileSize: 10 * 1024 * 1024,
   },
 });
@@ -474,6 +484,109 @@ app.post('/api/whatsapp-outreach/compliance-check', async (req: Request, res: Re
   } catch {
     res.status(500).json({ error: 'Unable to run compliance check.' });
   }
+});
+
+app.post('/api/email-outreach/parse-files', (req: Request, res: Response) => {
+  outreachUpload.array('files', MAX_EMAIL_UPLOAD_FILES)(
+    req,
+    res,
+    async (uploadErr: unknown) => {
+      if (uploadErr) {
+        const message =
+          uploadErr instanceof multer.MulterError
+            ? uploadErr.code === 'LIMIT_FILE_COUNT'
+              ? `Maximum ${MAX_EMAIL_UPLOAD_FILES} files allowed per upload.`
+              : uploadErr.code === 'LIMIT_FILE_SIZE'
+                ? 'Each uploaded file must be 10 MB or smaller.'
+                : uploadErr.message
+            : 'Failed to read uploaded files.';
+        res.status(400).json({ error: message });
+        return;
+      }
+
+      const rawFiles = Array.isArray(req.files) ? req.files : [];
+      if (rawFiles.length === 0) {
+        res.status(400).json({ error: 'Please select at least 1 CSV, TSV, XLSX, PDF, DOCX, or TXT file.' });
+        return;
+      }
+
+      try {
+        const result = await parseEmailSourceFiles(
+          rawFiles.map((f) => ({
+            filename: f.originalname || 'candidates.csv',
+            mimetype: f.mimetype || '',
+            buffer: f.buffer,
+          }))
+        );
+        res.json({ data: result });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to parse uploaded email source files.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+});
+
+app.get('/api/email-outreach/smtp-status', (_req: Request, res: Response) => {
+  res.json(getSmtpRelayStatus());
+});
+
+app.post('/api/email-outreach/send-one', async (req: Request, res: Response) => {
+  const clientIp = req.ip || 'unknown';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Rate limit exceeded for relay sends. Please wait a moment and try again.',
+    });
+    return;
+  }
+
+  const rawTo = typeof req.body?.to === 'string' ? req.body.to : '';
+  const subject = typeof req.body?.subject === 'string' ? req.body.subject : '';
+  const body = typeof req.body?.body === 'string' ? req.body.body : '';
+  const emailCheck = repairAndNormalizeEmail(rawTo);
+
+  if (!emailCheck.valid) {
+    res.status(400).json({ error: 'Invalid recipient email address.' });
+    return;
+  }
+
+  const quality = validateEmailLaunchQuality({
+    validCandidatesCount: 1,
+    subject,
+    body,
+  });
+  if (!quality.ok) {
+    res.status(400).json({ error: quality.reason || 'Email failed quality validation.' });
+    return;
+  }
+
+  const attachment =
+    req.body?.attachment &&
+    typeof req.body.attachment.filename === 'string' &&
+    typeof req.body.attachment.contentBase64 === 'string'
+      ? {
+          filename: req.body.attachment.filename,
+          contentBase64: req.body.attachment.contentBase64,
+          contentType:
+            typeof req.body.attachment.contentType === 'string'
+              ? req.body.attachment.contentType
+              : undefined,
+        }
+      : undefined;
+
+  const result = await sendSingleEmailViaSmtp({
+    to: emailCheck.normalizedEmail,
+    subject,
+    body,
+    attachment,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  res.json({ ok: true, messageId: result.messageId });
 });
 
 async function startServer() {

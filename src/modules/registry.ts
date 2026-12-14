@@ -2,6 +2,7 @@ import { BooleanAssistModule } from './BooleanAssistModule';
 import { HomeModule } from './HomeModule';
 import { JdToCvMatcherModule } from './JdToCvMatcherModule';
 import { MobileContactsSyncModule } from './MobileContactsSyncModule';
+import { OfficialEmailOutreachModule } from './OfficialEmailOutreachModule';
 import { SimplifiedJdModule } from './SimplifiedJdModule';
 import type { ModuleDefinition, ModuleId } from './types';
 import { WhatsAppOutreachModule } from './WhatsAppOutreachModule';
@@ -68,6 +69,14 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     status: 'active',
     accentTone: 'bg-indigo-50 text-indigo-600',
     component: MobileContactsSyncModule,
+  },
+  {
+    id: 'email-outreach',
+    order: 8,
+    title: 'Official Email Outreach',
+    status: 'active',
+    accentTone: 'bg-sky-50 text-[#2859c5]',
+    component: OfficialEmailOutreachModule,
   },
 ];
 

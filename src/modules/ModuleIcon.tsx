@@ -2,6 +2,7 @@ import {
   Code2,
   FileCheck2,
   Home,
+  Mail,
   MessageSquare,
   Smartphone,
   Wand2,
@@ -47,5 +48,7 @@ export function ModuleIcon({ id, className = 'w-[18px] h-[18px]' }: { id: Module
       return <MessageSquare className={`${className} stroke-[1.8]`} aria-hidden="true" />;
     case 'mobile-contacts-sync':
       return <Smartphone className={`${className} stroke-[1.8]`} aria-hidden="true" />;
+    case 'email-outreach':
+      return <Mail className={`${className} stroke-[1.8]`} aria-hidden="true" />;
   }
 }

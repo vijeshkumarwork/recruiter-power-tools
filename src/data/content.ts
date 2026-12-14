@@ -6,7 +6,8 @@ export type FeatureKey =
   | 'xray-search'
   | 'jd-to-cv-matcher'
   | 'whatsapp-outreach'
-  | 'mobile-contacts-sync';
+  | 'mobile-contacts-sync'
+  | 'email-outreach';
 
 export interface NavItem {
   key: NavKey;
@@ -209,6 +210,19 @@ export const FEATURE_ITEMS: FeatureItem[] = [
       'Zero automated send timers, cooldown locks, or WhatsApp daily caps',
     ],
     metricLabel: 'Built for 100+ manual mobile calls & texts',
+  },
+  {
+    key: 'email-outreach',
+    title: 'Official Email Outreach',
+    subtitle: '1-by-1 Outlook & Gmail role invites',
+    description:
+      'Launch personalized 1-by-1 candidate emails directly in the To: field across Outlook Web, Gmail Web, or Outlook Desktop without IT setup or BCC grouping.',
+    bullets: [
+      'Auto-repairs trailing email typos and infers candidate first names cleanly',
+      'Opens each candidate individually in a single reusable compose window',
+      'Saves custom recruiter templates locally with dispatch CSV reporting',
+    ],
+    metricLabel: 'Zero IT setup across Outlook & Gmail',
   },
 ];
 
