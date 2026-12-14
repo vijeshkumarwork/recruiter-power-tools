@@ -1,9 +1,7 @@
 import {
-  CalendarClock,
   Code2,
-  FileBarChart2,
+  FileCheck2,
   Home,
-  Table2,
   Wand2,
 } from 'lucide-react';
 import type { ModuleId } from './types';
@@ -41,11 +39,7 @@ export function ModuleIcon({ id, className = 'w-[18px] h-[18px]' }: { id: Module
       return <Code2 className={`${className} stroke-[1.8]`} aria-hidden="true" />;
     case 'xray-search':
       return <XRayScopeIcon className={className} />;
-    case 'raw-resume-to-skills':
-      return <FileBarChart2 className={`${className} stroke-[1.8]`} aria-hidden="true" />;
-    case 'spreadsheet-reporting':
-      return <Table2 className={`${className} stroke-[1.8]`} aria-hidden="true" />;
-    case 'auto-interview-reminder':
-      return <CalendarClock className={`${className} stroke-[1.8]`} aria-hidden="true" />;
+    case 'jd-to-cv-matcher':
+      return <FileCheck2 className={`${className} stroke-[1.8]`} aria-hidden="true" />;
   }
 }

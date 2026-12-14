@@ -1,14 +1,12 @@
 import { BooleanAssistModule } from './BooleanAssistModule';
 import { HomeModule } from './HomeModule';
-import { InterviewReminderModule } from './InterviewReminderModule';
-import { RawResumeModule } from './RawResumeModule';
+import { JdToCvMatcherModule } from './JdToCvMatcherModule';
 import { SimplifiedJdModule } from './SimplifiedJdModule';
-import { SpreadsheetReportingModule } from './SpreadsheetReportingModule';
 import type { ModuleDefinition, ModuleId } from './types';
 import { XRaySearchModule } from './XRaySearchModule';
 
 /**
- * Single registry for all 7 workspace sidebar items.
+ * Single registry for all workspace sidebar items.
  * Build each tool strictly inside its own file under src/modules/
  * so changes never affect authentication, session lock rules, or sibling tools.
  */
@@ -46,28 +44,12 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     component: XRaySearchModule,
   },
   {
-    id: 'raw-resume-to-skills',
+    id: 'jd-to-cv-matcher',
     order: 5,
-    title: 'Raw Resume to Skills',
-    status: 'planned',
-    accentTone: 'bg-indigo-50 text-indigo-600',
-    component: RawResumeModule,
-  },
-  {
-    id: 'spreadsheet-reporting',
-    order: 6,
-    title: 'Spreadsheet Reporting',
-    status: 'planned',
+    title: 'JD to CV Matcher',
+    status: 'active',
     accentTone: 'bg-emerald-50 text-emerald-600',
-    component: SpreadsheetReportingModule,
-  },
-  {
-    id: 'auto-interview-reminder',
-    order: 7,
-    title: 'Auto Interview Reminder',
-    status: 'planned',
-    accentTone: 'bg-amber-50 text-amber-600',
-    component: InterviewReminderModule,
+    component: JdToCvMatcherModule,
   },
 ];
 

@@ -1,6 +1,7 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -16,6 +17,12 @@ import {
   generateBooleanAddOns,
   streamBooleanExtractEvents,
 } from './server/booleanBrain.ts';
+import {
+  buildConsolidatedWorkbookBuffer,
+  MAX_RESUMES_PER_BATCH,
+  runCandidateTriageBatch,
+  type TriageBatchResponse,
+} from './server/cvMatcherBrain.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,7 +33,23 @@ const isDev = process.argv.includes('--dev') || process.env.NODE_ENV === 'develo
 const isProduction = !isDev;
 
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '64kb' }));
+const jsonSmall = express.json({ limit: '64kb' });
+const jsonExport = express.json({ limit: '5mb' });
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/api/cv-match/export') {
+    jsonExport(req, res, next);
+    return;
+  }
+  jsonSmall(req, res, next);
+});
+
+const cvUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    files: MAX_RESUMES_PER_BATCH,
+    fileSize: 10 * 1024 * 1024,
+  },
+});
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true });
@@ -305,6 +328,78 @@ ${promptText}
     });
   } finally {
     clearTimeout(timeoutId);
+  }
+});
+
+app.post('/api/cv-match', (req: Request, res: Response) => {
+  cvUpload.array('resumes', MAX_RESUMES_PER_BATCH)(req, res, async (uploadErr: unknown) => {
+    if (uploadErr) {
+      const message =
+        uploadErr instanceof multer.MulterError
+          ? uploadErr.code === 'LIMIT_FILE_COUNT'
+            ? `Maximum ${MAX_RESUMES_PER_BATCH} resume files allowed per batch.`
+            : uploadErr.code === 'LIMIT_FILE_SIZE'
+              ? 'Each resume file must be 10 MB or smaller.'
+              : uploadErr.message
+          : 'Failed to process uploaded resume files.';
+      res.status(400).json({ error: message });
+      return;
+    }
+
+    const validated = validateJdInput(req.body?.jdText);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.message });
+      return;
+    }
+
+    const rawFiles = Array.isArray(req.files) ? req.files : [];
+    if (rawFiles.length === 0) {
+      res.status(400).json({ error: 'Please upload at least 1 PDF or DOCX resume.' });
+      return;
+    }
+
+    const preferOllama = req.body?.preferOllama !== 'false';
+
+    try {
+      const result = await runCandidateTriageBatch({
+        jdText: validated.text,
+        files: rawFiles.map((f) => ({
+          filename: f.originalname || 'resume.pdf',
+          mimetype: f.mimetype || '',
+          buffer: f.buffer,
+        })),
+        preferOllama,
+      });
+
+      res.json({ data: result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to run candidate triage.';
+      res.status(500).json({ error: message });
+    }
+  });
+});
+
+app.post('/api/cv-match/export', async (req: Request, res: Response) => {
+  const result = req.body?.result as TriageBatchResponse | undefined;
+  if (!result || !result.jdCriteria || !Array.isArray(result.top25)) {
+    res.status(400).json({ error: 'Missing triage batch results for Excel export.' });
+    return;
+  }
+
+  try {
+    const buffer = await buildConsolidatedWorkbookBuffer(result);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="JD_vs_Candidate_Triage_Consolidated.xlsx"'
+    );
+    res.send(buffer);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to generate Excel workbook.';
+    res.status(500).json({ error: message });
   }
 });
 

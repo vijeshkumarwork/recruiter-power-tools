@@ -4,9 +4,7 @@ export type FeatureKey =
   | 'simplified-jd'
   | 'boolean-assist'
   | 'xray-search'
-  | 'raw-resume-to-skills'
-  | 'spreadsheet-reporting'
-  | 'auto-interview-reminder';
+  | 'jd-to-cv-matcher';
 
 export interface NavItem {
   key: NavKey;
@@ -172,43 +170,17 @@ export const FEATURE_ITEMS: FeatureItem[] = [
     metricLabel: '45k+ talent pool indexed alongside 14+ platforms',
   },
   {
-    key: 'raw-resume-to-skills',
-    title: 'Raw Resume to Skills',
-    subtitle: 'Auto-extract skill dashboards',
+    key: 'jd-to-cv-matcher',
+    title: 'JD to CV Matcher',
+    subtitle: 'Local 50-CV triage & Top 25% shortlist',
     description:
-      'Turn messy PDF or Word resumes into clean, scannable skill matrices showing primary stack strength, tenure, and semantic role fit.',
+      'Drop up to 50 PDF or DOCX resumes against any JD to deduplicate, gate non-matching domains, flag CV stuffing, rescue hidden gems, and export a 3-tab Excel sheet.',
     bullets: [
-      'Parses unstructured layouts into standardized skill breakdowns',
-      'Highlights exact matches against your active Simplified JD criteria',
-      'Lets you compare shortlisted candidates side by side in seconds',
+      'Silently merges duplicate phone, email, or fuzzy name + company files',
+      'Separates Top 25% call-ready matches from the 2nd Batch drawer',
+      'Exports 3-tab consolidated .xlsx workbook in one click',
     ],
-    metricLabel: '1,420 candidates analyzed per hub day',
-  },
-  {
-    key: 'spreadsheet-reporting',
-    title: 'Spreadsheet Reporting',
-    subtitle: '1-click candidate data export',
-    description:
-      'Export clean, hiring-manager-ready trackers with match scores, extracted skills, contact status, and pipeline notes in a single click.',
-    bullets: [
-      'No manual copy-pasting from resumes or outreach threads',
-      'Consistent columns formatted for Excel and Google Sheets',
-      'Great for daily standups, agency submissions, and weekly reviews',
-    ],
-    metricLabel: 'Shareable shortlist tracker in one click',
-  },
-  {
-    key: 'auto-interview-reminder',
-    title: 'Auto Interview Reminder',
-    subtitle: 'Automated WhatsApp & SMS reminders',
-    description:
-      'Keep candidates informed with polite, timely nudges before every screening or panel interview across WhatsApp and SMS.',
-    bullets: [
-      'Sends day-before and same-day reminders with meeting details',
-      'Tracks delivered and confirmed replies alongside Outlook invites',
-      'Cuts down last-minute reschedules and avoidable no-shows',
-    ],
-    metricLabel: 'Automated reminders via WhatsApp and SMS',
+    metricLabel: 'Up to 50 resumes triaged locally in seconds',
   },
 ];
 
