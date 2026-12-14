@@ -33,7 +33,7 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     id: 'boolean-assist',
     order: 3,
     title: 'Boolean Assist',
-    status: 'planned',
+    status: 'active',
     accentTone: 'bg-sky-50 text-sky-600',
     component: BooleanAssistModule,
   },
