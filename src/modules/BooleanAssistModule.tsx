@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -11,6 +12,12 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
+import {
+  buildXRayPayloadFromBoolean,
+  markBooleanToXRayPending,
+  readRecentSimplifiedJdText,
+  saveBooleanToXRayPayload,
+} from '../lib/sourcingBridge';
 import type { ModuleViewProps } from './types';
 
 interface Stage1ParagraphRow {
@@ -76,19 +83,11 @@ type BooleanStreamEvent =
     }
   | { type: 'error'; message: string };
 
-const SIMPLIFIED_JD_CACHE_KEY = 'rp_simplified_jd_last_v1';
 const BOOLEAN_4BOX_CACHE_KEY = 'rp_boolean_assist_4box_v3';
 const CLIENT_TIMEOUT_MS = 50_000;
 
 function readSimplifiedJdInput(): string {
-  try {
-    const raw = sessionStorage.getItem(SIMPLIFIED_JD_CACHE_KEY);
-    if (!raw) return '';
-    const parsed = JSON.parse(raw) as { jdInput?: unknown };
-    return typeof parsed.jdInput === 'string' ? parsed.jdInput.trim() : '';
-  } catch {
-    return '';
-  }
+  return readRecentSimplifiedJdText();
 }
 
 function TokenRow({ items, emptyText }: { items: string[]; emptyText?: string }) {
@@ -178,7 +177,7 @@ function CopyCodeBlock({
   );
 }
 
-export function BooleanAssistModule(_props: ModuleViewProps) {
+export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
   const [jdInput, setJdInput] = useState('');
   const [lastAnalyzedJd, setLastAnalyzedJd] = useState('');
   const [simplifiedJdAvailable, setSimplifiedJdAvailable] = useState('');
@@ -247,6 +246,21 @@ export function BooleanAssistModule(_props: ModuleViewProps) {
           result,
         })
       );
+      if (result) {
+        saveBooleanToXRayPayload(
+          buildXRayPayloadFromBoolean({
+            roleLabel: result.roleLabel,
+            hiringCompany: result.hiringCompany,
+            location: result.boxC.location,
+            titles: result.boxC.titles,
+            coreDomainAnchor: result.boxC.primarySkills.coreDomainAnchor,
+            architectureFoundations: result.boxC.primarySkills.architectureFoundations,
+            handsOnTools: result.boxC.primarySkills.handsOnTools,
+            secondarySkills: result.boxC.secondarySkills,
+            exclusions: result.boxC.addOns.exclusions,
+          })
+        );
+      }
     } catch {
       // Ignore cache error
     }
@@ -540,6 +554,25 @@ export function BooleanAssistModule(_props: ModuleViewProps) {
     }
   };
 
+  const handleSendToXRay = () => {
+    if (!result) return;
+    saveBooleanToXRayPayload(
+      buildXRayPayloadFromBoolean({
+        roleLabel: result.roleLabel,
+        hiringCompany: result.hiringCompany,
+        location: result.boxC.location,
+        titles: result.boxC.titles,
+        coreDomainAnchor: result.boxC.primarySkills.coreDomainAnchor,
+        architectureFoundations: result.boxC.primarySkills.architectureFoundations,
+        handsOnTools: result.boxC.primarySkills.handsOnTools,
+        secondarySkills: result.boxC.secondarySkills,
+        exclusions: result.boxC.addOns.exclusions,
+      })
+    );
+    markBooleanToXRayPending();
+    onNavigateModule('xray-search');
+  };
+
   return (
     <div className="max-w-[1140px] mx-auto min-h-[calc(100vh-120px)] flex flex-col gap-5">
       {/* Minimal Sticky Header */}
@@ -556,24 +589,35 @@ export function BooleanAssistModule(_props: ModuleViewProps) {
         </div>
 
         {result && !isAnalyzing && (
-          <button
-            type="button"
-            onClick={() => setShowBreakdown((v) => !v)}
-            aria-expanded={showBreakdown}
-            className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-white hover:bg-slate-50 px-3 py-1.5 text-[12.5px] font-medium text-[#131b2e] cursor-pointer whitespace-nowrap"
-          >
-            <Layers className="w-3.5 h-3.5 text-[#2859c5]" aria-hidden="true" />
-            <span>
-              {showBreakdown
-                ? 'Hide Breakdown Architect (A · B · C · D)'
-                : 'Breakdown Architect (A · B · C · D)'}
-            </span>
-            {showBreakdown ? (
-              <ChevronUp className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-            )}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSendToXRay}
+              className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#2859c5] hover:bg-[#1e4ab0] px-3 py-1.5 text-[12.5px] font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <span>Run in X-Ray Search</span>
+              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowBreakdown((v) => !v)}
+              aria-expanded={showBreakdown}
+              className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-white hover:bg-slate-50 px-3 py-1.5 text-[12.5px] font-medium text-[#131b2e] cursor-pointer whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#2859c5]" aria-hidden="true" />
+              <span>
+                {showBreakdown
+                  ? 'Hide Breakdown Architect (A · B · C · D)'
+                  : 'Breakdown Architect (A · B · C · D)'}
+              </span>
+              {showBreakdown ? (
+                <ChevronUp className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              )}
+            </button>
+          </div>
         )}
       </div>
 
@@ -764,10 +808,10 @@ export function BooleanAssistModule(_props: ModuleViewProps) {
               <FileSearch className="w-5 h-5" aria-hidden="true" />
             </span>
             <h2 className="mt-4 text-[17px] font-bold text-[#131b2e]">
-              7-Block Modular Boolean Search
+              Turn Any JD Into Ready-to-Use Boolean Strings
             </h2>
             <p className="mt-1.5 max-w-xl text-[13.5px] leading-[1.6] text-slate-500">
-              Paste a Job Description below to get all 7 modular Boolean blocks listed cleanly one by one—with the full 4-box breakdown (A · B · C · D) tucked away in case you want to inspect how each block was built.
+              Paste a Job Description below to get clean, copy-ready Boolean strings for titles, skills, and context—with the full breakdown architect tucked away whenever you want to see how it was built.
             </p>
           </div>
         ) : (
@@ -1025,7 +1069,7 @@ export function BooleanAssistModule(_props: ModuleViewProps) {
                           D · Original Boolean Strings
                         </h3>
                         <p className="text-[12px] text-slate-500 mt-0.5">
-                          Source breakdown mapped into the 7 modular blocks below
+                          Source signals mapped into copy-ready Boolean strings
                         </p>
                       </div>
 
@@ -1159,23 +1203,34 @@ export function BooleanAssistModule(_props: ModuleViewProps) {
 
             {/* DEFAULT CLEAN VIEW: ALL 7 MODULAR BOOLEAN BLOCKS ONE BY ONE */}
             <div className="space-y-4">
-              <div className="px-0.5 space-y-1">
-                <h2 className="text-[16px] font-bold tracking-[-0.01em] text-[#131b2e]">
-                  Recommended Boolean Strings Based on the Job Description
-                </h2>
-                <p className="text-[13px] text-slate-500">
-                  (Curious how the core engine structured these?{' '}
-                  <button
-                    type="button"
-                    onClick={() => setShowBreakdown((v) => !v)}
-                    className="font-semibold text-[#2859c5] hover:underline cursor-pointer"
-                  >
-                    {showBreakdown
-                      ? 'Hide the Sourcing Breakdown Architect'
-                      : 'Review the Sourcing Breakdown Architect'}
-                  </button>
-                  )
-                </p>
+              <div className="px-0.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <h2 className="text-[16px] font-bold tracking-[-0.01em] text-[#131b2e]">
+                    Recommended Boolean Strings Based on the Job Description
+                  </h2>
+                  <p className="text-[13px] text-slate-500">
+                    (Curious how the core engine structured these?{' '}
+                    <button
+                      type="button"
+                      onClick={() => setShowBreakdown((v) => !v)}
+                      className="font-semibold text-[#2859c5] hover:underline cursor-pointer"
+                    >
+                      {showBreakdown
+                        ? 'Hide the Sourcing Breakdown Architect'
+                        : 'Review the Sourcing Breakdown Architect'}
+                    </button>
+                    )
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSendToXRay}
+                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#2859c5]/25 bg-[#f4f8ff] hover:bg-[#e8f0fe] px-3.5 py-2 text-[12.5px] font-semibold text-[#1a47a8] cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <span>Send Title, Primary &amp; Secondary to X-Ray</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
               </div>
 
               {/* 1. Title */}

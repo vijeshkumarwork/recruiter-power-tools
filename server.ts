@@ -3,7 +3,7 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   checkRateLimit,
   FALLBACK_MODEL,
@@ -191,9 +191,10 @@ app.post('/api/xray/parse', async (req: Request, res: Response) => {
     return;
   }
 
-  const promptText = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 2000) : '';
+  const promptText =
+    typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 18000) : '';
   if (!promptText) {
-    res.status(400).json({ error: 'Please provide a candidate description to parse.' });
+    res.status(400).json({ error: 'Please provide a Job Description or candidate description to parse.' });
     return;
   }
 
@@ -215,15 +216,16 @@ app.post('/api/xray/parse', async (req: Request, res: Response) => {
   });
 
   const parseConfig = {
+    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
     responseMimeType: 'application/json',
     responseSchema: {
       type: Type.OBJECT,
       properties: {
         country: { type: Type.STRING, description: '2-letter ISO country code or GLOBAL' },
-        title: { type: Type.STRING, description: 'Comma-separated job titles' },
-        primarySkills: { type: Type.STRING, description: 'Comma-separated must-have skills' },
-        secondarySkills: { type: Type.STRING, description: 'Comma-separated nice-to-have skills' },
-        location: { type: Type.STRING, description: 'Comma-separated cities, states, or regions' },
+        title: { type: Type.STRING, description: 'Comma-separated target and adjacent LinkedIn job titles (3-6 max)' },
+        primarySkills: { type: Type.STRING, description: 'Comma-separated 2-4 essential must-have core skills/tools only (avoid long lists)' },
+        secondarySkills: { type: Type.STRING, description: 'Comma-separated nice-to-have, preferred, or bonus skills/tools (3-8 max)' },
+        location: { type: Type.STRING, description: 'Comma-separated city names only (no hybrid/remote/relocation fluff)' },
         excludeKeywords: { type: Type.STRING, description: 'Comma-separated words or roles to exclude' },
         currentEmployer: { type: Type.STRING, description: 'Comma-separated current companies' },
         pastEmployer: { type: Type.STRING, description: 'Comma-separated past companies' },
@@ -245,14 +247,26 @@ app.post('/api/xray/parse', async (req: Request, res: Response) => {
     },
   };
 
-  const contents = `Parse the following recruiting request into clean structured X-Ray search fields for linkedin.
-Extract only information clearly implied or stated. For country, return the 2-letter ISO code (e.g. IN, US, UK, CA, DE, AU, SG, NL, FR, AE, IE, IL, JP, BR, PL, ES, SE, CH) or GLOBAL if unspecified.
-For list-like fields, return clean comma-separated terms without Boolean operators.
+  const contents = `You are a Senior Technical Talent Sourcing Architect building a LinkedIn Google X-Ray search.
+Parse the following input (either a short recruiting request OR a full Job Description) into clean structured X-Ray fields.
 
-Request:
+Strict X-Ray Architect Rules:
+1. Ignore HR fluff, corporate boilerplate, EEO text, social links, website footers, and years-of-experience text.
+2. country: Return 2-letter ISO code (IN, US, UK, CA, DE, AU, SG, NL, FR, AE, IE, IL, JP, BR, PL, ES, SE, CH) or GLOBAL if unspecified. Detect India cities (Bengaluru/Bangalore, Mumbai, Delhi, NCR, Gurgaon, Noida, Hyderabad, Pune, Chennai) as IN.
+3. title: Return 3-6 realistic LinkedIn job titles and adjacent market equivalents, comma-separated, NO Boolean operators or quotes.
+4. primarySkills: CRITICAL — X-Ray joins these with strict AND. Return ONLY the 2 to 4 sharpest, non-negotiable core domain/technical anchor terms (e.g. specific stack/domain differentiators like "Generative AI, LangGraph, Python", never generic fluff or 10-item lists).
+5. secondarySkills: Return 3-8 nice-to-have / preferred / bonus skills & adjacent frameworks, comma-separated. Any section labeled "Skills Preferred", "Good to Have", "Nice to Have", or "Preferred Experience" MUST go here, NOT in primarySkills.
+6. location: Clean city/region names only (e.g. "Delhi, Mumbai, Bangalore"). Strip hybrid/onsite/relocation notes unless Remote is an explicit requirement.
+7. excludeKeywords, currentEmployer, pastEmployer, certificates, education: Populate only if explicitly stated or strongly implied (e.g. "no agencies" -> "agency"). Otherwise empty string "".
+8. Never output AND, OR, NOT, quotes, or parentheses inside any field value.
+
+Input:
 """
 ${promptText}
 """`;
+
+  const timeoutController = new AbortController();
+  const timeoutId = setTimeout(() => timeoutController.abort(), 25_000);
 
   try {
     let response;
@@ -260,11 +274,14 @@ ${promptText}
       response = await ai.models.generateContent({
         model: PRIMARY_MODEL,
         contents,
-        config: parseConfig,
+        config: {
+          ...parseConfig,
+          abortSignal: timeoutController.signal,
+        },
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (/429|500|503|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+      if (/429|500|503|RESOURCE_EXHAUSTED|quota|abort/i.test(msg)) {
         response = await ai.models.generateContent({
           model: FALLBACK_MODEL,
           contents,
@@ -286,6 +303,8 @@ ${promptText}
           ? 'AI rate limit reached right now. Please wait 20-30 seconds and try again.'
           : 'Unable to parse structured fields from description.',
     });
+  } finally {
+    clearTimeout(timeoutId);
   }
 });
 

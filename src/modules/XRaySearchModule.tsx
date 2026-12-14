@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import { ArrowLeftRight, Check, Layers, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  consumeBooleanToXRayPending,
+  readBooleanToXRayPayload,
+  readRecentSimplifiedJdText,
+  XRAY_STATE_CACHE_KEY,
+  type BooleanToXRayPayload,
+} from '../lib/sourcingBridge';
 import type { ModuleViewProps } from './types';
 
 type SearchPlatform = 'linkedin' | 'github';
@@ -306,14 +313,88 @@ function normalizeOrGroup(raw: string, autoExpand: boolean): NormalizedFieldResu
   return { raw, tokens, booleanClause, adjustments };
 }
 
+function splitTopLevelAndGroups(raw: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let depth = 0;
+  let inQuote = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '"') {
+      inQuote = !inQuote;
+      current += ch;
+      continue;
+    }
+    if (!inQuote) {
+      if (ch === '(') depth += 1;
+      else if (ch === ')' && depth > 0) depth -= 1;
+
+      if (depth === 0 && (ch === ',' || ch === ';' || ch === '\n' || ch === '|')) {
+        if (current.trim()) parts.push(current.trim());
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current.trim());
+
+  const finalParts: string[] = [];
+  for (const part of parts) {
+    if (/\s+\bOR\b\s+/i.test(part)) {
+      finalParts.push(part);
+    } else {
+      const subParts = part
+        .split(/\s+\/\s+|\s+(?:AND|&|\+)\s+/i)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      finalParts.push(...subParts);
+    }
+  }
+  return finalParts;
+}
+
 function normalizeAndGroup(raw: string, autoExpand: boolean): NormalizedFieldResult {
-  const { tokens, adjustments } = tokenizeRawInput(raw);
-  if (tokens.length === 0) {
+  const trimmed = raw.trim();
+  if (!trimmed) {
     return { raw, tokens: [], booleanClause: '', adjustments: [] };
   }
 
-  const parts = tokens.map((token) => expandToken(token, autoExpand).expr);
-  return { raw, tokens, booleanClause: parts.join(' '), adjustments };
+  const groups = splitTopLevelAndGroups(trimmed);
+  const tokens: string[] = [];
+  const clauses: string[] = [];
+  const seenTokens = new Set<string>();
+  const adjustments: string[] = [];
+
+  for (const group of groups) {
+    if (/\s+\bOR\b\s+/i.test(group)) {
+      const orTokens = tokenizeRawInput(group.replace(/\s+\bOR\b\s+/gi, ',')).tokens;
+      if (orTokens.length === 0) continue;
+      for (const t of orTokens) {
+        if (!seenTokens.has(t.toLowerCase())) {
+          seenTokens.add(t.toLowerCase());
+          tokens.push(t);
+        }
+      }
+      const orParts = orTokens.map((t) => expandToken(t, autoExpand).expr);
+      clauses.push(orParts.length === 1 ? orParts[0] : `(${orParts.join(' OR ')})`);
+    } else {
+      const cleaned = stripFillerWords(group.replace(/[()]/g, ' ').replace(/^[-!]+/, '').trim());
+      if (!cleaned) continue;
+      if (!seenTokens.has(cleaned.toLowerCase())) {
+        seenTokens.add(cleaned.toLowerCase());
+        tokens.push(cleaned);
+        clauses.push(expandToken(cleaned, autoExpand).expr);
+      }
+    }
+  }
+
+  if (/\b(and|or|maybe|plus|with)\b/i.test(trimmed)) {
+    adjustments.push('Cleaned natural phrasing into search terms');
+  }
+
+  return { raw, tokens, booleanClause: clauses.join(' '), adjustments };
 }
 
 function normalizeExcludeGroup(raw: string): NormalizedFieldResult {
@@ -431,13 +512,97 @@ declare global {
   }
 }
 
-export function XRaySearchModule(_props: Partial<ModuleViewProps>) {
-  const [criteria, setCriteria] = useState<XRaySearchCriteria>(DEFAULT_CRITERIA);
+function loadInitialXRayState(): {
+  criteria: XRaySearchCriteria;
+  naturalInput: string;
+  importedFromBoolean: string | null;
+} {
+  const pending = consumeBooleanToXRayPending();
+  const booleanPayload = readBooleanToXRayPayload();
+
+  let savedCriteria: Partial<XRaySearchCriteria> | null = null;
+  let savedNatural = '';
+  try {
+    const raw = sessionStorage.getItem(XRAY_STATE_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        criteria?: Partial<XRaySearchCriteria>;
+        naturalInput?: string;
+      };
+      if (parsed.criteria && typeof parsed.criteria === 'object') {
+        savedCriteria = parsed.criteria;
+      }
+      if (typeof parsed.naturalInput === 'string') {
+        savedNatural = parsed.naturalInput;
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+
+  if (pending && booleanPayload) {
+    return {
+      criteria: {
+        ...DEFAULT_CRITERIA,
+        ...savedCriteria,
+        platform: 'linkedin',
+        country: booleanPayload.country || 'IN',
+        title: booleanPayload.title,
+        primarySkills: booleanPayload.primarySkills,
+        secondarySkills: booleanPayload.secondarySkills,
+        location: booleanPayload.location,
+        excludeKeywords: booleanPayload.excludeKeywords,
+      },
+      naturalInput: savedNatural,
+      importedFromBoolean: booleanPayload.roleLabel || 'Boolean Assist',
+    };
+  }
+
+  return {
+    criteria: savedCriteria ? { ...DEFAULT_CRITERIA, ...savedCriteria } : DEFAULT_CRITERIA,
+    naturalInput: savedNatural,
+    importedFromBoolean: null,
+  };
+}
+
+function splitCommaTerms(raw: string): string[] {
+  return raw
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function toggleTermInCommaField(currentRaw: string, term: string): string {
+  const existing = splitCommaTerms(currentRaw);
+  const lower = term.trim().toLowerCase();
+  const hasTerm = existing.some((item) => item.toLowerCase() === lower);
+  if (hasTerm) {
+    return existing.filter((item) => item.toLowerCase() !== lower).join(', ');
+  }
+  return [...existing, term.trim()].join(', ');
+}
+
+export function XRaySearchModule({ onNavigateModule }: Partial<ModuleViewProps>) {
+  const initialRef = useRef<ReturnType<typeof loadInitialXRayState> | null>(null);
+  if (!initialRef.current) {
+    initialRef.current = loadInitialXRayState();
+  }
+
+  const [criteria, setCriteria] = useState<XRaySearchCriteria>(initialRef.current.criteria);
   const [pseTrigger, setPseTrigger] = useState<number>(0);
 
-  const [naturalInput, setNaturalInput] = useState('');
+  const [naturalInput, setNaturalInput] = useState(initialRef.current.naturalInput);
   const [isParsingNatural, setIsParsingNatural] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+
+  const [booleanPayload, setBooleanPayload] = useState<BooleanToXRayPayload | null>(() =>
+    readBooleanToXRayPayload()
+  );
+  const [recentJd] = useState<string>(() => readRecentSimplifiedJdText());
+  const [showSkillPicker, setShowSkillPicker] = useState(false);
+  const [linkedBanner, setLinkedBanner] = useState<string | null>(
+    initialRef.current.importedFromBoolean
+  );
 
   const [scriptReady, setScriptReady] = useState(false);
   const [scriptError, setScriptError] = useState<string | null>(null);
@@ -452,6 +617,26 @@ export function XRaySearchModule(_props: Partial<ModuleViewProps>) {
       compiled.fieldBreakdown.excludeKeywords.tokens.length > 0,
     [compiled],
   );
+
+  // Persist X-Ray fields so switching to Boolean Assist or other tabs never erases work
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        XRAY_STATE_CACHE_KEY,
+        JSON.stringify({
+          criteria,
+          naturalInput,
+        })
+      );
+    } catch {
+      // Ignore storage error
+    }
+  }, [criteria, naturalInput]);
+
+  // Refresh Boolean Assist link snapshot on mount
+  useEffect(() => {
+    setBooleanPayload(readBooleanToXRayPayload());
+  }, []);
 
   useEffect(() => {
     if (!document.getElementById('xray-pse-width-styles')) {
@@ -552,7 +737,33 @@ export function XRaySearchModule(_props: Partial<ModuleViewProps>) {
 
   const handleReset = () => {
     setCriteria(DEFAULT_CRITERIA);
+    setNaturalInput('');
+    setLinkedBanner(null);
+    setParseError(null);
     setPseTrigger(0);
+    try {
+      sessionStorage.removeItem(XRAY_STATE_CACHE_KEY);
+    } catch {
+      // Ignore storage error
+    }
+  };
+
+  const handleImportFromBoolean = () => {
+    const latest = readBooleanToXRayPayload();
+    if (!latest) return;
+    setBooleanPayload(latest);
+    setCriteria((prev) => ({
+      ...prev,
+      platform: 'linkedin',
+      country: latest.country || prev.country || 'IN',
+      title: latest.title || prev.title,
+      primarySkills: latest.primarySkills || prev.primarySkills,
+      secondarySkills: latest.secondarySkills,
+      location: latest.location || prev.location,
+      excludeKeywords: latest.excludeKeywords || prev.excludeKeywords,
+    }));
+    setLinkedBanner(latest.roleLabel || 'Boolean Assist');
+    setShowSkillPicker(true);
   };
 
   const handleRunSearch = useCallback(() => {
@@ -560,18 +771,19 @@ export function XRaySearchModule(_props: Partial<ModuleViewProps>) {
     setPseTrigger((n) => n + 1);
   }, [hasKeywords]);
 
-  const handleSmartFill = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!naturalInput.trim() || isParsingNatural) return;
+  const runSmartFillWithText = async (inputText: string) => {
+    const trimmed = inputText.trim();
+    if (!trimmed || isParsingNatural) return;
 
     setIsParsingNatural(true);
     setParseError(null);
+    setLinkedBanner(null);
     try {
       const response = await fetch('/api/xray/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          prompt: naturalInput.trim(),
+          prompt: trimmed,
           platform: 'linkedin',
         }),
       });
@@ -602,6 +814,17 @@ export function XRaySearchModule(_props: Partial<ModuleViewProps>) {
     } finally {
       setIsParsingNatural(false);
     }
+  };
+
+  const handleSmartFill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runSmartFillWithText(naturalInput);
+  };
+
+  const handleFillFromRecentJd = async () => {
+    if (!recentJd || isParsingNatural) return;
+    setNaturalInput(recentJd);
+    await runSmartFillWithText(recentJd);
   };
 
   const renderAdjustmentHint = (clause: string, raw: string) => {
@@ -653,13 +876,24 @@ export function XRaySearchModule(_props: Partial<ModuleViewProps>) {
               type="text"
               value={naturalInput}
               onChange={(e) => setNaturalInput(e.target.value)}
-              placeholder="Describe who you need in plain English (e.g., Senior Java dev in Bengaluru with Kafka, worked at Flipkart, no agencies)..."
+              maxLength={18000}
+              placeholder="Paste a full Job Description or describe who you need (e.g., Senior Java dev in Bengaluru with Kafka, no agencies)..."
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
             />
+            {recentJd && !naturalInput.trim() && (
+              <button
+                type="button"
+                disabled={isParsingNatural}
+                onClick={() => void handleFillFromRecentJd()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Use Recent JD</span>
+              </button>
+            )}
             <button
               type="submit"
               disabled={!naturalInput.trim() || isParsingNatural}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {isParsingNatural ? (
                 <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
@@ -671,6 +905,122 @@ export function XRaySearchModule(_props: Partial<ModuleViewProps>) {
           </div>
           {parseError && <p className="mt-1.5 text-xs text-red-600">{parseError}</p>}
         </form>
+
+        {/* Direct Relationship Bar with Boolean Assist */}
+        {booleanPayload && (
+          <div className="mt-4 rounded-lg border border-blue-200/80 bg-[#f6f9ff] px-3.5 py-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <ArrowLeftRight className="h-4 w-4 text-blue-600 shrink-0" />
+                <span className="text-xs font-semibold text-slate-800">
+                  Boolean Assist Ready
+                  {booleanPayload.roleLabel ? `: ${booleanPayload.roleLabel}` : ''}
+                </span>
+                {linkedBanner && (
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">
+                    <Check className="h-3 w-3" />
+                    Synced
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleImportFromBoolean}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Fetch Title, Primary &amp; Secondary</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowSkillPicker((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Layers className="h-3.5 w-3.5 text-blue-600" />
+                  <span>{showSkillPicker ? 'Hide Skill Chips' : 'Pick Skill Chips'}</span>
+                </button>
+
+                {onNavigateModule && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateModule('boolean-assist')}
+                    className="rounded-md border border-transparent px-2 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 cursor-pointer whitespace-nowrap"
+                  >
+                    Open Boolean Assist
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showSkillPicker && (
+              <div className="border-t border-blue-200/70 pt-3 space-y-2.5">
+                <p className="text-[11px] text-slate-500">
+                  Click any skill chip from Boolean Assist to toggle it into Primary Skills (AND) or Secondary Skills (OR). Keep Primary Skills to 2–4 core terms for best Google X-Ray results.
+                </p>
+
+                {[
+                  {
+                    label: 'Cluster A · Core Anchor -> Primary',
+                    items: booleanPayload.clusters.coreDomainAnchor,
+                    target: 'primarySkills' as const,
+                  },
+                  {
+                    label: 'Cluster B & C · Architecture & Tools -> Primary',
+                    items: [
+                      ...booleanPayload.clusters.handsOnTools,
+                      ...booleanPayload.clusters.architectureFoundations,
+                    ],
+                    target: 'primarySkills' as const,
+                  },
+                  {
+                    label: 'Secondary Skills -> Secondary',
+                    items: booleanPayload.clusters.secondarySkills,
+                    target: 'secondarySkills' as const,
+                  },
+                ]
+                  .filter((group) => group.items.length > 0)
+                  .map((group) => {
+                    const activeTerms = splitCommaTerms(criteria[group.target]).map((t) =>
+                      t.toLowerCase()
+                    );
+                    return (
+                      <div key={group.label} className="space-y-1">
+                        <p className="text-[11px] font-semibold text-slate-600">{group.label}</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {group.items.map((skill) => {
+                            const isSelected = activeTerms.includes(skill.toLowerCase());
+                            return (
+                              <button
+                                key={`${group.target}-${skill}`}
+                                type="button"
+                                onClick={() =>
+                                  handleFieldChange(
+                                    group.target,
+                                    toggleTermInCommaField(criteria[group.target], skill)
+                                  )
+                                }
+                                className={`rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50'
+                                }`}
+                              >
+                                {isSelected ? '✓ ' : '+ '}
+                                {skill}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="mt-6 grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-2 lg:grid-cols-5">
           <div>
