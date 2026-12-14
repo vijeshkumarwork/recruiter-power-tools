@@ -1,8 +1,10 @@
 import { BooleanAssistModule } from './BooleanAssistModule';
 import { HomeModule } from './HomeModule';
 import { JdToCvMatcherModule } from './JdToCvMatcherModule';
+import { MobileContactsSyncModule } from './MobileContactsSyncModule';
 import { SimplifiedJdModule } from './SimplifiedJdModule';
 import type { ModuleDefinition, ModuleId } from './types';
+import { WhatsAppOutreachModule } from './WhatsAppOutreachModule';
 import { XRaySearchModule } from './XRaySearchModule';
 
 /**
@@ -50,6 +52,22 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     status: 'active',
     accentTone: 'bg-emerald-50 text-emerald-600',
     component: JdToCvMatcherModule,
+  },
+  {
+    id: 'whatsapp-outreach',
+    order: 6,
+    title: 'WhatsApp Outreach',
+    status: 'active',
+    accentTone: 'bg-green-50 text-green-700',
+    component: WhatsAppOutreachModule,
+  },
+  {
+    id: 'mobile-contacts-sync',
+    order: 7,
+    title: 'Mobile Contact Sync',
+    status: 'active',
+    accentTone: 'bg-indigo-50 text-indigo-600',
+    component: MobileContactsSyncModule,
   },
 ];
 

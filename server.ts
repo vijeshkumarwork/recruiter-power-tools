@@ -23,6 +23,11 @@ import {
   runCandidateTriageBatch,
   type TriageBatchResponse,
 } from './server/cvMatcherBrain.ts';
+import {
+  MAX_OUTREACH_UPLOAD_FILES,
+  parseOutreachFiles,
+  runComplianceCheckWithOptionalOllama,
+} from './server/whatsappOutreachBrain.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,6 +52,14 @@ const cvUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
     files: MAX_RESUMES_PER_BATCH,
+    fileSize: 10 * 1024 * 1024,
+  },
+});
+
+const outreachUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    files: MAX_OUTREACH_UPLOAD_FILES,
     fileSize: 10 * 1024 * 1024,
   },
 });
@@ -400,6 +413,66 @@ app.post('/api/cv-match/export', async (req: Request, res: Response) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to generate Excel workbook.';
     res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/whatsapp-outreach/parse-files', (req: Request, res: Response) => {
+  outreachUpload.array('files', MAX_OUTREACH_UPLOAD_FILES)(
+    req,
+    res,
+    async (uploadErr: unknown) => {
+      if (uploadErr) {
+        const message =
+          uploadErr instanceof multer.MulterError
+            ? uploadErr.code === 'LIMIT_FILE_COUNT'
+              ? `Maximum ${MAX_OUTREACH_UPLOAD_FILES} files allowed per upload.`
+              : uploadErr.code === 'LIMIT_FILE_SIZE'
+                ? 'Each uploaded file must be 10 MB or smaller.'
+                : uploadErr.message
+            : 'Failed to read uploaded files.';
+        res.status(400).json({ error: message });
+        return;
+      }
+
+      const rawFiles = Array.isArray(req.files) ? req.files : [];
+      if (rawFiles.length === 0) {
+        res.status(400).json({ error: 'Please select at least 1 PDF, DOCX, XLSX, or CSV file.' });
+        return;
+      }
+
+      try {
+        const result = await parseOutreachFiles(
+          rawFiles.map((f) => ({
+            filename: f.originalname || 'contacts.csv',
+            mimetype: f.mimetype || '',
+            buffer: f.buffer,
+          }))
+        );
+        res.json({ data: result });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to parse uploaded files.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+});
+
+app.post('/api/whatsapp-outreach/compliance-check', async (req: Request, res: Response) => {
+  const draft = typeof req.body?.draft === 'string' ? req.body.draft : '';
+  if (!draft.trim()) {
+    res.status(400).json({
+      approved: false,
+      severity: 'warning',
+      violations: ['Please enter an outreach message draft first.'],
+    });
+    return;
+  }
+
+  try {
+    const result = await runComplianceCheckWithOptionalOllama(draft);
+    res.json(result);
+  } catch {
+    res.status(500).json({ error: 'Unable to run compliance check.' });
   }
 });
 

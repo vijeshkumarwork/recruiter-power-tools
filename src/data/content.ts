@@ -4,7 +4,9 @@ export type FeatureKey =
   | 'simplified-jd'
   | 'boolean-assist'
   | 'xray-search'
-  | 'jd-to-cv-matcher';
+  | 'jd-to-cv-matcher'
+  | 'whatsapp-outreach'
+  | 'mobile-contacts-sync';
 
 export interface NavItem {
   key: NavKey;
@@ -181,6 +183,32 @@ export const FEATURE_ITEMS: FeatureItem[] = [
       'Exports 3-tab consolidated .xlsx workbook in one click',
     ],
     metricLabel: 'Up to 50 resumes triaged locally in seconds',
+  },
+  {
+    key: 'whatsapp-outreach',
+    title: 'WhatsApp Outreach',
+    subtitle: 'Free paced wa.me outreach & compliance gate',
+    description:
+      'Run safe, free candidate outreach via official wa.me deep links with multi-source phone deduplication, Spintax templates, compliance gating, and anti-ban pacing.',
+    bullets: [
+      'Parses resumes, Excel/CSV, and pasted text with silent phone deduplication',
+      'Hard-locks sends behind content compliance and WhatsApp Web pre-flight checks',
+      'Enforces daily/batch caps, 18–35s pacing locks, quiet hours, and Kill Switch',
+    ],
+    metricLabel: '100% free via official wa.me links',
+  },
+  {
+    key: 'mobile-contacts-sync',
+    title: 'Mobile Contact Sync',
+    subtitle: '100+ tagged Google Contacts sync',
+    description:
+      'Tag 100+ candidate phone numbers with Req IDs and push directly to Google Contacts via the People API (or CSV/vCard fallback) with zero send timers or daily limits.',
+    bullets: [
+      'Formats contacts as Temp - Name - Role - ReqID with +91 normalization',
+      'Pushes directly to Google Contacts via People API with live progress',
+      'Zero automated send timers, cooldown locks, or WhatsApp daily caps',
+    ],
+    metricLabel: 'Built for 100+ manual mobile calls & texts',
   },
 ];
 

@@ -1,4 +1,4 @@
-import { Code2, FileCheck2, Wand2 } from 'lucide-react';
+import { Code2, FileCheck2, MessageSquare, Smartphone, Wand2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { FEATURE_ITEMS, type FeatureKey } from '../data/content';
 
@@ -46,6 +46,14 @@ const FEATURE_ICON_META: Record<FeatureKey, { icon: ReactNode; tone: string }> =
     icon: <FileCheck2 className="w-[17px] h-[17px] stroke-[1.8]" aria-hidden="true" />,
     tone: 'bg-emerald-50 text-emerald-600',
   },
+  'whatsapp-outreach': {
+    icon: <MessageSquare className="w-[17px] h-[17px] stroke-[1.8]" aria-hidden="true" />,
+    tone: 'bg-green-50 text-green-700',
+  },
+  'mobile-contacts-sync': {
+    icon: <Smartphone className="w-[17px] h-[17px] stroke-[1.8]" aria-hidden="true" />,
+    tone: 'bg-indigo-50 text-indigo-600',
+  },
 };
 
 export function FeatureStrip({ onSelectFeature }: FeatureStripProps) {
@@ -61,7 +69,7 @@ export function FeatureStrip({ onSelectFeature }: FeatureStripProps) {
         <div className="h-px flex-1 bg-slate-200/80" aria-hidden="true" />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 xl:gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 xl:gap-3">
         {FEATURE_ITEMS.map((item) => {
           const { icon, tone } = FEATURE_ICON_META[item.key];
           return (

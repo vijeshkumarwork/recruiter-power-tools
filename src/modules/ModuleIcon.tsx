@@ -2,6 +2,8 @@ import {
   Code2,
   FileCheck2,
   Home,
+  MessageSquare,
+  Smartphone,
   Wand2,
 } from 'lucide-react';
 import type { ModuleId } from './types';
@@ -41,5 +43,9 @@ export function ModuleIcon({ id, className = 'w-[18px] h-[18px]' }: { id: Module
       return <XRayScopeIcon className={className} />;
     case 'jd-to-cv-matcher':
       return <FileCheck2 className={`${className} stroke-[1.8]`} aria-hidden="true" />;
+    case 'whatsapp-outreach':
+      return <MessageSquare className={`${className} stroke-[1.8]`} aria-hidden="true" />;
+    case 'mobile-contacts-sync':
+      return <Smartphone className={`${className} stroke-[1.8]`} aria-hidden="true" />;
   }
 }
