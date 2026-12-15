@@ -214,15 +214,15 @@ export const FEATURE_ITEMS: FeatureItem[] = [
   {
     key: 'email-outreach',
     title: 'Official Email Outreach',
-    subtitle: '1-by-1 Outlook & Gmail role invites',
+    subtitle: 'Automated 1-by-1 Gmail & SMTP sender',
     description:
-      'Launch personalized 1-by-1 candidate emails directly in the To: field across Outlook Web, Gmail Web, or Outlook Desktop without IT setup or BCC grouping.',
+      'Send your exact message automatically one by one to every candidate directly in the To: field via Gmail or SMTP with an instant kill switch.',
     bullets: [
-      'Auto-repairs trailing email typos and infers candidate first names cleanly',
-      'Opens each candidate individually in a single reusable compose window',
-      'Saves custom recruiter templates locally with dispatch CSV reporting',
+      'End-to-end automated Gmail sending without clicking Send per draft',
+      'Delivers individual To: emails verbatim with zero BCC grouping',
+      'Instant Kill Switch halts remaining queue immediately if needed',
     ],
-    metricLabel: 'Zero IT setup across Outlook & Gmail',
+    metricLabel: 'Automated 1-by-1 To: delivery + Kill Switch',
   },
 ];
 

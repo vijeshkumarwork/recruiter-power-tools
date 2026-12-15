@@ -30,6 +30,8 @@ import {
   type UserAccount,
 } from './lib/accessService';
 import { auth } from './lib/firebase';
+import { disconnectGmailSend, syncGmailSessionWithAtsUser } from './lib/gmailSendAuth';
+import { disconnectGoogleContacts } from './lib/googleContactsAuth';
 import {
   formatRemainingDays,
   validateProfileForm,
@@ -79,6 +81,8 @@ export default function App() {
 
   const resolveUserAccess = useCallback(async (user: User | null) => {
     const seq = ++resolveSeqRef.current;
+
+    void syncGmailSessionWithAtsUser(user?.uid ?? null);
 
     if (!user) {
       wasInWorkspaceRef.current = false;
@@ -174,6 +178,8 @@ export default function App() {
     setActiveModal(null);
     setLogoutNotice(notice);
     setLoginFocusSignal((count) => count + 1);
+    void disconnectGmailSend();
+    void disconnectGoogleContacts();
     void signOut(auth);
   }, []);
 

@@ -4,15 +4,16 @@ import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
 import {
   buildMailLaunchUrl,
+  buildRawMimeEmail,
   DEFAULT_EMAIL_TEMPLATES,
   deduplicateAndNormalizeEmailEntries,
-  extractCandidateNames,
   generateEmailDispatchCsv,
-  inferFirstNameFromEmail,
+  GmailSendAuthError,
   parseEmailCandidatesFromText,
   personalizeEmailContent,
   repairAndNormalizeEmail,
   SAMPLE_EMAIL_CANDIDATE_TEXT,
+  sendSingleEmailViaGmailApi,
   validateEmailLaunchQuality,
   type EmailDispatchRecord,
 } from '../src/lib/emailOutreachCore.ts';
@@ -20,6 +21,11 @@ import {
   getSmtpRelayStatus,
   parseEmailSourceFiles,
 } from '../server/emailOutreachBrain.ts';
+
+function decodeBase64UrlToUtf8(b64url: string): string {
+  const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+  return Buffer.from(b64, 'base64').toString('utf8');
+}
 
 test('Email normalization repairs trailing punctuation typos and flags invalid formats cleanly', () => {
   assert.deepEqual(repairAndNormalizeEmail('arjun.rao@gmail.com.'), {
@@ -66,38 +72,141 @@ test('Sample list parsing yields 5 unique candidates, 1 duplicate removed, 2 rep
     parsed.invalidEntries.map((i) => i.rawEmail),
     ['rohan@@broken-domain', 'sneha@gmai']
   );
-
-  // Explicit and inferred names are extracted accurately
-  assert.equal(parsed.validCandidates[0].firstName, 'Karthik');
-  assert.equal(parsed.validCandidates[1].firstName, 'Priya');
-  assert.equal(parsed.validCandidates[4].firstName, 'Vikram');
 });
 
-test('Personalization formats Hello {CandidateName}, and falls back cleanly to Hello, when unnamed', () => {
-  const template = DEFAULT_EMAIL_TEMPLATES[0];
+test('Templates and message preparation never auto-insert candidate names into email content', () => {
+  for (const tpl of DEFAULT_EMAIL_TEMPLATES) {
+    assert.equal(tpl.body.includes('{CandidateName}'), false);
+    assert.equal(tpl.subject.includes('{CandidateName}'), false);
+    assert.ok(tpl.body.startsWith('Hello,'));
+  }
 
-  // Explicit / inferred person name
-  assert.equal(inferFirstNameFromEmail('abc@example.com'), 'Abc');
-  const named = personalizeEmailContent(template.subject, template.body, 'Priya');
-  assert.ok(named.body.startsWith('Hello Priya,'));
+  const customSubject = 'Senior Backend Engineer Opening';
+  const customBody = 'Hello,\n\nSharing details for an open role on our platform team.';
+  const prepared = personalizeEmailContent(customSubject, customBody, 'Karthik');
 
-  // Generic / numeric email with no person name
-  assert.equal(inferFirstNameFromEmail('hr@company.com'), '');
-  assert.equal(inferFirstNameFromEmail('12345@company.com'), '');
-  const extractedGeneric = extractCandidateNames('', 'hr@company.com');
-  assert.equal(extractedGeneric.firstName, '');
-
-  const unnamed = personalizeEmailContent(template.subject, template.body, extractedGeneric.firstName);
-  assert.ok(unnamed.body.startsWith('Hello,'));
-  assert.equal(unnamed.body.includes('Hello ,'), false);
-  assert.equal(unnamed.body.includes('{CandidateName}'), false);
+  assert.equal(prepared.subject, customSubject);
+  assert.equal(prepared.body, customBody);
+  assert.equal(prepared.body.includes('Karthik'), false);
 });
 
-test('Mail launch URLs always target individual To: recipients with zero BCC grouping', () => {
+test('buildRawMimeEmail formats individual To: RFC 2822 emails with zero BCC and supports attachments', () => {
+  const plainRaw = buildRawMimeEmail({
+    toEmail: 'candidate@example.com',
+    subject: 'AI Engineer Role — Quick Note',
+    body: 'Hello,\n\nAre you open to discussing this opportunity?',
+  });
+
+  const plainDecoded = decodeBase64UrlToUtf8(plainRaw);
+  assert.ok(plainDecoded.includes('To: candidate@example.com\r\n'));
+  assert.equal(plainDecoded.toLowerCase().includes('bcc:'), false);
+  assert.ok(plainDecoded.includes('=?UTF-8?B?')); // UTF-8 em-dash encoded cleanly
+
+  const withAttachmentRaw = buildRawMimeEmail({
+    toEmail: 'priya@outlook.com',
+    subject: 'Role Invitation',
+    body: 'Hello,\n\nPlease see the attached JD.',
+    attachment: {
+      filename: 'AI_Engineer_JD.pdf',
+      contentBase64: Buffer.from('%PDF-1.4 sample').toString('base64'),
+      contentType: 'application/pdf',
+    },
+  });
+
+  const attachedDecoded = decodeBase64UrlToUtf8(withAttachmentRaw);
+  assert.ok(attachedDecoded.includes('To: priya@outlook.com\r\n'));
+  assert.ok(attachedDecoded.includes('Content-Type: multipart/mixed; boundary='));
+  assert.ok(attachedDecoded.includes('Content-Disposition: attachment; filename="AI_Engineer_JD.pdf"'));
+  assert.equal(attachedDecoded.toLowerCase().includes('bcc:'), false);
+});
+
+test('sendSingleEmailViaGmailApi delivers individual To: messages, handles 401, and aborts via Kill Switch signal', async () => {
+  const originalFetch = globalThis.fetch;
+  const sentPayloads: Array<{ url: string; rawDecoded: string }> = [];
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const bodyJson = JSON.parse(String(init?.body || '{}')) as { raw: string };
+      sentPayloads.push({
+        url: String(input),
+        rawDecoded: decodeBase64UrlToUtf8(bodyJson.raw),
+      });
+      return new Response(JSON.stringify({ id: `msg-${sentPayloads.length}` }), { status: 200 });
+    }) as typeof fetch;
+
+    const r1 = await sendSingleEmailViaGmailApi({
+      accessToken: 'ya29.test-token',
+      toEmail: 'abc@example.com',
+      subject: 'Role Invite',
+      body: 'Hello,\n\nLet us connect.',
+    });
+    assert.equal(r1.messageId, 'msg-1');
+    assert.equal(sentPayloads[0].url, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send');
+    assert.ok(sentPayloads[0].rawDecoded.includes('To: abc@example.com\r\n'));
+
+    // Kill switch abort signal stops send immediately
+    const killController = new AbortController();
+    killController.abort();
+    await assert.rejects(
+      () =>
+        sendSingleEmailViaGmailApi({
+          accessToken: 'ya29.test-token',
+          toEmail: 'def@example.com',
+          subject: 'Role Invite',
+          body: 'Hello,\n\nLet us connect.',
+          signal: killController.signal,
+        }),
+      (err: unknown) => err instanceof DOMException && err.name === 'AbortError'
+    );
+
+    // 401 triggers GmailSendAuthError
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: { message: 'Invalid Credentials' } }), {
+        status: 401,
+      })) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        sendSingleEmailViaGmailApi({
+          accessToken: 'expired-token',
+          toEmail: 'abc@example.com',
+          subject: 'Role Invite',
+          body: 'Hello',
+        }),
+      GmailSendAuthError
+    );
+
+    // 403 disabled Gmail API / insufficient scope triggers GmailSendAuthError
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          error: { message: 'Gmail API has not been used in project 123 before or it is disabled.' },
+        }),
+        { status: 403 }
+      )) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        sendSingleEmailViaGmailApi({
+          accessToken: 'scoped-token',
+          toEmail: 'abc@example.com',
+          subject: 'Role Invite',
+          body: 'Hello',
+        }),
+      GmailSendAuthError
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Manual Outlook URLs always target individual To: recipients with zero BCC grouping', () => {
   const rendered = personalizeEmailContent(
     'Opportunity: AI Role',
-    'Hello Abc,\n\nLet us connect.',
-    'Abc'
+    'Hello,\n\nLet us connect.'
   );
 
   const outlookWeb = buildMailLaunchUrl({
@@ -111,17 +220,6 @@ test('Mail launch URLs always target individual To: recipients with zero BCC gro
   );
   assert.equal(outlookWeb.toLowerCase().includes('bcc='), false);
 
-  const gmailWeb = buildMailLaunchUrl({
-    client: 'gmail_web',
-    toEmail: 'def@example.com',
-    subject: rendered.subject,
-    body: rendered.body,
-  });
-  assert.ok(
-    gmailWeb.startsWith('https://mail.google.com/mail/?view=cm&fs=1&to=def%40example.com&su=')
-  );
-  assert.equal(gmailWeb.toLowerCase().includes('bcc='), false);
-
   const outlookDesktop = buildMailLaunchUrl({
     client: 'outlook_desktop',
     toEmail: 'abc@example.com',
@@ -132,41 +230,32 @@ test('Mail launch URLs always target individual To: recipients with zero BCC gro
   assert.equal(outlookDesktop.toLowerCase().includes('bcc='), false);
 });
 
-test('Sequential 1-by-1 send state produces unique per-candidate URLs and exports clean Dispatch CSV', () => {
+test('Dispatch CSV accurately records sent and stopped (Kill Switch) statuses', () => {
   const batch = parseEmailCandidatesFromText('abc@example.com\ndef@example.com');
   assert.equal(batch.validCandidates.length, 2);
 
-  const records: EmailDispatchRecord[] = batch.validCandidates.map((cand, idx) => {
-    const rendered = personalizeEmailContent(
-      'Interview Invite',
-      'Hello {CandidateName},\n\nAre you free tomorrow?',
-      cand.firstName
-    );
-    const launchUrl = buildMailLaunchUrl({
-      client: 'outlook_web',
-      toEmail: cand.email,
-      subject: rendered.subject,
-      body: rendered.body,
-    });
-    assert.ok(launchUrl.includes(`to=${encodeURIComponent(cand.email)}`));
-    assert.ok(rendered.body.startsWith(`Hello ${idx === 0 ? 'Abc' : 'Def'},`));
-
-    return {
-      candidate: cand,
+  const records: EmailDispatchRecord[] = [
+    {
+      candidate: batch.validCandidates[0],
       status: 'sent',
       sentAt: '10:15:00 AM',
-      clientUsed: 'outlook_web',
-      subjectRendered: rendered.subject,
-      bodyRendered: rendered.body,
-    };
-  });
+      clientUsed: 'gmail_api',
+      subjectRendered: 'Interview Invite',
+    },
+    {
+      candidate: batch.validCandidates[1],
+      status: 'stopped',
+      clientUsed: 'gmail_api',
+      subjectRendered: 'Interview Invite',
+    },
+  ];
 
   const csv = generateEmailDispatchCsv(records);
   const rows = csv.split('\r\n');
   assert.equal(rows.length, 3);
   assert.equal(rows[0], 'Order,Candidate Name,Email,Mail Client,Status,Timestamp,Subject');
-  assert.ok(rows[1].includes('1,Abc,abc@example.com,outlook_web,sent,10:15:00 AM,Interview Invite'));
-  assert.ok(rows[2].includes('2,Def,def@example.com,outlook_web,sent,10:15:00 AM,Interview Invite'));
+  assert.ok(rows[1].includes('1,Abc,abc@example.com,gmail_api,sent,10:15:00 AM,Interview Invite'));
+  assert.ok(rows[2].includes('2,Def,def@example.com,gmail_api,stopped,—,Interview Invite'));
 });
 
 test('Quality gate blocks empty fields, zero candidates, and scam/profanity patterns silently until checked', () => {
@@ -201,7 +290,7 @@ test('Quality gate blocks empty fields, zero candidates, and scam/profanity patt
     validateEmailLaunchQuality({
       validCandidatesCount: 3,
       subject: 'Senior AI Engineer Role',
-      body: 'Hello {CandidateName},\n\nWould you be open to a quick call?',
+      body: 'Hello,\n\nWould you be open to a quick call?',
     }).ok,
     true
   );
@@ -217,7 +306,7 @@ test('Server-side multi-file parser extracts & deduplicates CSV, XLSX, PDF, and 
   const sheet = wb.addWorksheet('Shortlist');
   sheet.addRow(['Name', 'Email Address']);
   sheet.addRow(['Rohan Verma', 'rohan.verma@outlook.com.']);
-  sheet.addRow(['Ananya Rao', 'ANANYA.RAO@gmail.com']); // duplicate of CSV
+  sheet.addRow(['Ananya Rao', 'ANANYA.RAO@gmail.com']);
   const xlsxBuffer = Buffer.from(await wb.xlsx.writeBuffer());
 
   const doc = new jsPDF();
@@ -252,7 +341,6 @@ test('Server-side multi-file parser extracts & deduplicates CSV, XLSX, PDF, and 
   assert.equal(parsed.invalidEntries.length, 1);
   assert.equal(parsed.skippedFiles.length, 0);
 
-  // Verify cross-source re-deduplication keeps cleaner fuller names cleanly
   const reDedup = deduplicateAndNormalizeEmailEntries([
     { rawEmail: 'ananya.rao@gmail.com', nameHint: '' },
     { rawEmail: 'ananya.rao@gmail.com', nameHint: 'Ananya Rao' },
@@ -261,7 +349,6 @@ test('Server-side multi-file parser extracts & deduplicates CSV, XLSX, PDF, and 
   assert.equal(reDedup.validCandidates[0].fullName, 'Ananya Rao');
   assert.equal(reDedup.duplicateCount, 1);
 
-  // Verify default SMTP status is cleanly false when env vars are unset
   const smtp = getSmtpRelayStatus();
   assert.equal(typeof smtp.configured, 'boolean');
 });

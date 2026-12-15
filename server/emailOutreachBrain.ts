@@ -330,6 +330,9 @@ export async function sendSingleEmailViaSmtp(params: {
       host: process.env.SMTP_HOST,
       port,
       secure: port === 465,
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 25_000,
       auth: {
         user: process.env.SMTP_USER,
         pass: process.env.SMTP_PASS,

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
@@ -10,40 +12,59 @@ import {
   FileText,
   FileUp,
   Loader2,
-  Mail,
+  LogOut,
+  OctagonX,
   Paperclip,
-  Play,
   RotateCcw,
   Save,
   Send,
-  SkipForward,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
-  buildMailLaunchUrl,
   DEFAULT_EMAIL_TEMPLATES,
   deduplicateAndNormalizeEmailEntries,
   generateEmailDispatchCsv,
-  OFFICIAL_MAIL_WINDOW_NAME,
+  GmailSendAuthError,
   parseEmailCandidatesFromText,
   personalizeEmailContent,
   repairAndNormalizeEmail,
   SAMPLE_EMAIL_CANDIDATE_TEXT,
+  sendSingleEmailViaGmailApi,
   validateEmailLaunchQuality,
   type EmailCandidate,
   type EmailDispatchRecord,
+  type EmailMimeAttachment,
   type EmailTemplateItem,
   type InvalidEmailEntry,
   type MailClientMode,
 } from '../lib/emailOutreachCore';
+import { auth } from '../lib/firebase';
+import {
+  clearCachedGmailAccessToken,
+  disconnectGmailSend,
+  getCachedGmailAccessToken,
+  initGmailSendAuth,
+  mapGmailAuthError,
+  signInWithGmailSend,
+  syncGmailSessionWithAtsUser,
+} from '../lib/gmailSendAuth';
 import type { ModuleViewProps } from './types';
 
-const STORAGE_TEMPLATES_KEY = 'rp_email_outreach_templates_v1';
-const STORAGE_CLIENT_KEY = 'rp_email_outreach_client_v1';
-const STORAGE_DRAFT_TEXT_KEY = 'rp_email_outreach_candidates_v1';
+const STORAGE_TEMPLATES_PREFIX = 'rp_email_outreach_templates_v1';
+const STORAGE_CLIENT_PREFIX = 'rp_email_outreach_client_v3';
+const STORAGE_DRAFT_TEXT_PREFIX = 'rp_email_outreach_candidates_v1';
+const STORAGE_SETUP_DONE_PREFIX = 'rp_email_outreach_setup_done_v1';
+
+function readSetupDone(storageKey: string): boolean {
+  try {
+    return localStorage.getItem(storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface UploadedFileEmailRecord {
   id: string;
@@ -52,9 +73,9 @@ interface UploadedFileEmailRecord {
   source: string;
 }
 
-function readCustomTemplates(): EmailTemplateItem[] {
+function readCustomTemplates(storageKey: string): EmailTemplateItem[] {
   try {
-    const raw = localStorage.getItem(STORAGE_TEMPLATES_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -74,16 +95,16 @@ function readCustomTemplates(): EmailTemplateItem[] {
   }
 }
 
-function readStoredMailClient(): MailClientMode {
+function readStoredMailClient(storageKey: string): MailClientMode {
   try {
-    const raw = localStorage.getItem(STORAGE_CLIENT_KEY);
-    if (raw === 'outlook_web' || raw === 'gmail_web' || raw === 'outlook_desktop') {
+    const raw = localStorage.getItem(storageKey);
+    if (raw === 'gmail_auto' || raw === 'smtp_auto') {
       return raw;
     }
   } catch {
     // Ignore storage error
   }
-  return 'outlook_web';
+  return 'gmail_auto';
 }
 
 function formatFileSize(bytes: number): string {
@@ -106,19 +127,51 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+function sleepInterruptible(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 const MAIL_CLIENT_OPTIONS: Array<{ id: MailClientMode; label: string }> = [
-  { id: 'outlook_web', label: 'Outlook Web' },
-  { id: 'gmail_web', label: 'Gmail Web' },
-  { id: 'outlook_desktop', label: 'Outlook Desktop' },
+  { id: 'gmail_auto', label: 'Gmail (Auto)' },
+  { id: 'smtp_auto', label: 'Outlook / SMTP (Auto)' },
 ];
 
 export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
-  // Header client preference
-  const [mailClient, setMailClient] = useState<MailClientMode>(() => readStoredMailClient());
+  // Active ATS login user (strictly separate from the Gmail sender account)
+  const [atsUid, setAtsUid] = useState<string>(() => auth.currentUser?.uid || 'anon');
+  const [atsEmail, setAtsEmail] = useState<string>(() => auth.currentUser?.email || '');
+
+  const templatesStorageKey = `${STORAGE_TEMPLATES_PREFIX}_${atsUid}`;
+  const clientStorageKey = `${STORAGE_CLIENT_PREFIX}_${atsUid}`;
+  const draftStorageKey = `${STORAGE_DRAFT_TEXT_PREFIX}_${atsUid}`;
+  const setupDoneStorageKey = `${STORAGE_SETUP_DONE_PREFIX}_${atsUid}`;
+
+  // Header client preference & First-Time Setup + User Manual modal state
+  const [mailClient, setMailClient] = useState<MailClientMode>(() =>
+    readStoredMailClient(`${STORAGE_CLIENT_PREFIX}_${auth.currentUser?.uid || 'anon'}`)
+  );
+  const [firstTimeSetupOpen, setFirstTimeSetupOpen] = useState<boolean>(
+    () => !readSetupDone(`${STORAGE_SETUP_DONE_PREFIX}_${auth.currentUser?.uid || 'anon'}`)
+  );
+  const [manualModalTab, setManualModalTab] = useState<'gmail' | 'outlook' | null>(null);
 
   // Step 1: Message & Template Stack
   const [customTemplates, setCustomTemplates] = useState<EmailTemplateItem[]>(() =>
-    readCustomTemplates()
+    readCustomTemplates(`${STORAGE_TEMPLATES_PREFIX}_${auth.currentUser?.uid || 'anon'}`)
   );
   const allTemplates = useMemo(
     () => [...DEFAULT_EMAIL_TEMPLATES, ...customTemplates],
@@ -138,7 +191,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
   // Step 2: Candidate List (Auto-clean & Deduplicate)
   const [rawCandidatesText, setRawCandidatesText] = useState<string>(() => {
     try {
-      return sessionStorage.getItem(STORAGE_DRAFT_TEXT_KEY) || '';
+      return sessionStorage.getItem(`${STORAGE_DRAFT_TEXT_PREFIX}_${auth.currentUser?.uid || 'anon'}`) || '';
     } catch {
       return '';
     }
@@ -153,41 +206,112 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
   const excelInputRef = useRef<HTMLInputElement | null>(null);
   const resumeInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Gmail OAuth Auth State (strictly in-memory access token, bound to ATS user UID)
+  const [gmailUser, setGmailUser] = useState<User | null>(null);
+  const [gmailToken, setGmailToken] = useState<string | null>(() => getCachedGmailAccessToken());
+  const [isConnectingGmail, setIsConnectingGmail] = useState(false);
+  const [gmailAuthError, setGmailAuthError] = useState<string | null>(null);
+
   // Step 3 & Post-Step-3 Dispatch State
   const [runRecords, setRunRecords] = useState<EmailDispatchRecord[]>([]);
-  const [nextCursor, setNextCursor] = useState<number | null>(null);
-  const [lastOpenedIdx, setLastOpenedIdx] = useState<number | null>(null);
   const [qualityError, setQualityError] = useState<string | null>(null);
   const [smtpNotice, setSmtpNotice] = useState<string | null>(null);
-  const [isAutoStepping, setIsAutoStepping] = useState(false);
-  const [copiedBodyIdx, setCopiedBodyIdx] = useState<number | null>(null);
+  const [killSwitchNotice, setKillSwitchNotice] = useState<string | null>(null);
+  const [isCheckingRelay, setIsCheckingRelay] = useState(false);
+  const [isAutoSending, setIsAutoSending] = useState(false);
+  const [confirmModalOpen, setConfirmModalOpen] = useState(false);
+  const [smtpFromEmail, setSmtpFromEmail] = useState<string>('');
 
-  const composeWindowRef = useRef<Window | null>(null);
-  const autoStepAbortRef = useRef(false);
+  const killSwitchRef = useRef(false);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const dispatchSectionRef = useRef<HTMLDivElement | null>(null);
 
+  const scrollToDispatchFeedback = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      dispatchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, []);
+
+  // Keep ATS user isolation airtight: if ATS login switches to another person, wipe prior Gmail sender & draft state
   useEffect(() => {
+    const unsubscribeAts = onAuthStateChanged(auth, (user) => {
+      const nextUid = user?.uid || 'anon';
+      const nextEmail = user?.email || '';
+      setAtsEmail(nextEmail);
+      setAtsUid((prevUid) => {
+        if (prevUid !== nextUid) {
+          void syncGmailSessionWithAtsUser(user?.uid ?? null);
+          setGmailUser(null);
+          setGmailToken(null);
+          setUploadedFileRows([]);
+          setRunRecords([]);
+          setCustomTemplates(readCustomTemplates(`${STORAGE_TEMPLATES_PREFIX}_${nextUid}`));
+          setMailClient(readStoredMailClient(`${STORAGE_CLIENT_PREFIX}_${nextUid}`));
+          setFirstTimeSetupOpen(!readSetupDone(`${STORAGE_SETUP_DONE_PREFIX}_${nextUid}`));
+          try {
+            setRawCandidatesText(
+              sessionStorage.getItem(`${STORAGE_DRAFT_TEXT_PREFIX}_${nextUid}`) || ''
+            );
+          } catch {
+            setRawCandidatesText('');
+          }
+        }
+        return nextUid;
+      });
+    });
+    return unsubscribeAts;
+  }, []);
+
+  const handleCompleteFirstTimeSetup = (choice: 'gmail' | 'outlook' | 'both') => {
     try {
-      localStorage.setItem(STORAGE_CLIENT_KEY, mailClient);
+      localStorage.setItem(setupDoneStorageKey, '1');
     } catch {
       // Ignore storage error
     }
-  }, [mailClient]);
+    setMailClient(choice === 'outlook' ? 'smtp_auto' : 'gmail_auto');
+    setSmtpNotice(null);
+    setQualityError(null);
+    setFirstTimeSetupOpen(false);
+  };
+
+  useEffect(() => {
+    const unsubscribe = initGmailSendAuth(
+      (user, token) => {
+        setGmailUser(user);
+        setGmailToken(token);
+      },
+      () => {
+        setGmailUser(null);
+        setGmailToken(null);
+      },
+      atsUid === 'anon' ? null : atsUid
+    );
+    return unsubscribe;
+  }, [atsUid]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(customTemplates));
+      localStorage.setItem(clientStorageKey, mailClient);
     } catch {
       // Ignore storage error
     }
-  }, [customTemplates]);
+  }, [clientStorageKey, mailClient]);
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(STORAGE_DRAFT_TEXT_KEY, rawCandidatesText);
+      localStorage.setItem(templatesStorageKey, JSON.stringify(customTemplates));
     } catch {
       // Ignore storage error
     }
-  }, [rawCandidatesText]);
+  }, [templatesStorageKey, customTemplates]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(draftStorageKey, rawCandidatesText);
+    } catch {
+      // Ignore storage error
+    }
+  }, [draftStorageKey, rawCandidatesText]);
 
   // Combine pasted text + uploaded Excel/CSV/Resume entries and deduplicate silently
   const parsedBatch = useMemo(() => {
@@ -213,7 +337,6 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     ];
 
     const normalized = deduplicateAndNormalizeEmailEntries(combinedEntries);
-    // Preserve total duplicate and auto-repair counts including within pasted text itself
     return {
       ...normalized,
       duplicateCount: pastedResult.duplicateCount + normalized.duplicateCount,
@@ -327,28 +450,27 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
   };
 
   const handleLoadSample = () => {
+    if (isAutoSending) return;
     setImportError(null);
     setQualityError(null);
+    setKillSwitchNotice(null);
     setShowInvalidReview(false);
     setInvalidDraftEdits({});
     setUploadedFileRows([]);
     setRawCandidatesText(SAMPLE_EMAIL_CANDIDATE_TEXT);
-    // Reset active dispatch run cleanly when loading a new list
     setRunRecords([]);
-    setNextCursor(null);
-    setLastOpenedIdx(null);
   };
 
   const handleClearCandidates = () => {
+    if (isAutoSending) return;
     setRawCandidatesText('');
     setUploadedFileRows([]);
     setImportError(null);
     setShowInvalidReview(false);
     setInvalidDraftEdits({});
     setRunRecords([]);
-    setNextCursor(null);
-    setLastOpenedIdx(null);
     setQualityError(null);
+    setKillSwitchNotice(null);
   };
 
   const applyInvalidEmailEdit = useCallback(
@@ -356,7 +478,6 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
       const nextVal = replacementRaw.trim();
       const targetLower = inv.rawEmail.trim().toLowerCase();
 
-      // Update inside rawCandidatesText if present
       if (rawCandidatesText.toLowerCase().includes(targetLower)) {
         const updatedText = rawCandidatesText
           .split(/\r?\n/)
@@ -371,7 +492,6 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
         setRawCandidatesText(updatedText);
       }
 
-      // Also update inside uploadedFileRows if present
       setUploadedFileRows((prev) =>
         prev
           .map((u) => {
@@ -415,240 +535,339 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     };
   }, [invalidDraftEdits, invalidEntries, applyInvalidEmailEdit]);
 
-  // Helper to launch single 1-by-1 To: compose window
-  const launchIndividualCompose = (
-    candidate: EmailCandidate,
-    client: MailClientMode
-  ): { subjectRendered: string; bodyRendered: string; url: string } => {
-    const { subject: subjectRendered, body: bodyRendered } = personalizeEmailContent(
-      subject,
-      body,
-      candidate.firstName
-    );
-    const url = buildMailLaunchUrl({
-      client,
-      toEmail: candidate.email,
-      subject: subjectRendered,
-      body: bodyRendered,
-    });
-
-    if (client === 'outlook_desktop') {
-      const a = document.createElement('a');
-      a.href = url;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } else {
-      try {
-        const win = window.open(url, OFFICIAL_MAIL_WINDOW_NAME);
-        if (win) {
-          composeWindowRef.current = win;
-          win.focus?.();
-        }
-      } catch {
-        // Re-open anchor remains accessible in card below Step 3
-      }
+  // Gmail OAuth Connect / Disconnect (bound to active ATS user, separate from ATS portal login)
+  const handleConnectGmail = async (): Promise<string | null> => {
+    setIsConnectingGmail(true);
+    setGmailAuthError(null);
+    try {
+      const { user, accessToken } = await signInWithGmailSend(atsUid === 'anon' ? null : atsUid);
+      setGmailUser(user);
+      setGmailToken(accessToken);
+      return accessToken;
+    } catch (err) {
+      setGmailAuthError(mapGmailAuthError(err));
+      return null;
+    } finally {
+      setIsConnectingGmail(false);
     }
-
-    return { subjectRendered, bodyRendered, url };
   };
 
-  const handlePrimarySendAction = () => {
+  const handleDisconnectGmail = async () => {
+    if (isAutoSending) return;
+    await disconnectGmailSend();
+    setGmailUser(null);
+    setGmailToken(null);
+    setGmailAuthError(null);
+  };
+
+  // Kill Switch: immediately aborts active request & halts batch queue
+  const handleTriggerKillSwitch = () => {
+    killSwitchRef.current = true;
+    activeAbortRef.current?.abort();
+  };
+
+  // Automated Send Entry Point (validates & opens mandatory confirmation modal)
+  const handleRequestAutomatedSend = async () => {
+    if (isAutoSending || isCheckingRelay) return;
     setQualityError(null);
     setSmtpNotice(null);
+    setKillSwitchNotice(null);
+    setGmailAuthError(null);
 
-    // Case 1: Completed run -> Start Over
-    if (nextCursor !== null && nextCursor >= runRecords.length && runRecords.length > 0) {
-      setRunRecords([]);
-      setNextCursor(null);
-      setLastOpenedIdx(null);
-      return;
-    }
+    const targetsCount =
+      runRecords.length > 0
+        ? runRecords.filter((r) => r.status === 'queued' || r.status === 'stopped').length ||
+          runRecords.length
+        : validCandidates.length;
 
-    // Quality Gate Check (silent unless triggered)
-    const activeCount = runRecords.length > 0 ? runRecords.length : validCandidates.length;
     const gate = validateEmailLaunchQuality({
-      validCandidatesCount: activeCount,
-      subject,
-      body,
-    });
-    if (!gate.ok) {
-      setQualityError(gate.reason || 'Please resolve validation errors before sending.');
-      return;
-    }
-
-    // Case 2: Start new 1-by-1 run
-    if (nextCursor === null || runRecords.length === 0) {
-      const initialQueue: EmailDispatchRecord[] = validCandidates.map((c) => ({
-        candidate: c,
-        status: 'queued',
-      }));
-      const first = initialQueue[0];
-      const { subjectRendered, bodyRendered } = launchIndividualCompose(first.candidate, mailClient);
-      const sentAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-      initialQueue[0] = {
-        ...first,
-        status: 'sent',
-        sentAt,
-        clientUsed: mailClient,
-        subjectRendered,
-        bodyRendered,
-      };
-
-      setRunRecords(initialQueue);
-      setLastOpenedIdx(0);
-      setNextCursor(1);
-      return;
-    }
-
-    // Case 3: Open Next candidate in active queue
-    const idx = nextCursor;
-    const target = runRecords[idx];
-    if (!target) return;
-
-    const { subjectRendered, bodyRendered } = launchIndividualCompose(target.candidate, mailClient);
-    const sentAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-    setRunRecords((prev) =>
-      prev.map((rec, i) =>
-        i === idx
-          ? {
-              ...rec,
-              status: 'sent',
-              sentAt,
-              clientUsed: mailClient,
-              subjectRendered,
-              bodyRendered,
-            }
-          : rec
-      )
-    );
-    setLastOpenedIdx(idx);
-    setNextCursor(idx + 1);
-  };
-
-  const handleSkipCurrent = () => {
-    if (nextCursor === null || nextCursor >= runRecords.length) return;
-    const idx = nextCursor;
-    setRunRecords((prev) =>
-      prev.map((rec, i) =>
-        i === idx
-          ? {
-              ...rec,
-              status: 'skipped',
-              sentAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            }
-          : rec
-      )
-    );
-    setNextCursor(idx + 1);
-  };
-
-  const handleAutoStepSmtp = async () => {
-    setQualityError(null);
-    setSmtpNotice(null);
-
-    const targets = runRecords.length > 0 ? runRecords : validCandidates.map((c) => ({ candidate: c, status: 'queued' as const }));
-    const gate = validateEmailLaunchQuality({
-      validCandidatesCount: targets.length,
+      validCandidatesCount: targetsCount,
       subject,
       body,
     });
     if (!gate.ok) {
       setQualityError(gate.reason || 'Fix subject, body, or candidates before sending.');
+      scrollToDispatchFeedback();
       return;
     }
+
+    if (mailClient === 'gmail_auto') {
+      const token = gmailToken || getCachedGmailAccessToken();
+      if (!token) {
+        const fresh = await handleConnectGmail();
+        if (!fresh) return;
+      }
+      setConfirmModalOpen(true);
+      return;
+    }
+
+    if (mailClient === 'smtp_auto') {
+      setIsCheckingRelay(true);
+      try {
+        const statusRes = await fetch('/api/email-outreach/smtp-status', {
+          signal: AbortSignal.timeout(10_000),
+        });
+        const statusData = (await statusRes.json()) as { configured?: boolean; fromEmail?: string };
+        if (!statusData.configured) {
+          setSmtpNotice(
+            'Backend SMTP relay is not configured in this workspace (SMTP_HOST, SMTP_USER, SMTP_PASS). Switch to Gmail (Auto) above to send automatically via your Gmail account.'
+          );
+          scrollToDispatchFeedback();
+          return;
+        }
+        setSmtpFromEmail(statusData.fromEmail || 'SMTP Relay');
+        setConfirmModalOpen(true);
+      } catch {
+        setSmtpNotice(
+          'Could not reach backend SMTP status endpoint. Switch to Gmail (Auto) above to send directly.'
+        );
+        scrollToDispatchFeedback();
+      } finally {
+        setIsCheckingRelay(false);
+      }
+    }
+  };
+
+  // Executes automated individual To: batch loop with Kill Switch support
+  const handleConfirmAutomatedSend = async () => {
+    setConfirmModalOpen(false);
+    setQualityError(null);
+    setSmtpNotice(null);
+    setKillSwitchNotice(null);
+    setGmailAuthError(null);
+
+    const isFreshRun =
+      runRecords.length === 0 ||
+      runRecords.every((r) => r.status === 'sent' || r.status === 'skipped');
+
+    const working: EmailDispatchRecord[] = isFreshRun
+      ? validCandidates.map((c) => ({ candidate: c, status: 'queued' }))
+      : runRecords.map((r) => (r.status === 'stopped' ? { ...r, status: 'queued' } : r));
+
+    if (working.length === 0) return;
+
+    const activeToken = gmailToken || getCachedGmailAccessToken() || '';
+    if (mailClient === 'gmail_auto' && !activeToken) {
+      setGmailToken(null);
+      setGmailAuthError('Google authorization expired or missing. Please click Sign in with Google again.');
+      return;
+    }
+
+    killSwitchRef.current = false;
+    setIsAutoSending(true);
+    setRunRecords([...working]);
+    scrollToDispatchFeedback();
+
+    let sentInRun = working.filter((r) => r.status === 'sent').length;
+    let authFailed = false;
 
     try {
-      const statusRes = await fetch('/api/email-outreach/smtp-status');
-      const statusData = (await statusRes.json()) as { configured?: boolean; fromEmail?: string };
-      if (!statusData.configured) {
-        setSmtpNotice(
-          'Backend SMTP relay is not configured in this workspace (SMTP_HOST, SMTP_USER, SMTP_PASS). Zero-IT mode is active by default — click Start 1-by-1 Send to launch directly in Outlook Web, Gmail Web, or Outlook Desktop.'
-        );
-        return;
-      }
-    } catch {
-      setSmtpNotice(
-        'Could not reach backend SMTP status endpoint. Use Start 1-by-1 Send for immediate Zero-IT browser delivery.'
-      );
-      return;
-    }
-
-    setIsAutoStepping(true);
-    autoStepAbortRef.current = false;
-
-    const attachmentPayload = jdAttachment
-      ? {
-          filename: jdAttachment.name,
-          contentBase64: await readFileAsBase64(jdAttachment),
-          contentType: jdAttachment.type || 'application/octet-stream',
+      let attachmentPayload: EmailMimeAttachment | undefined;
+      if (jdAttachment) {
+        try {
+          attachmentPayload = {
+            filename: jdAttachment.name,
+            contentBase64: await readFileAsBase64(jdAttachment),
+            contentType: jdAttachment.type || 'application/octet-stream',
+          };
+        } catch {
+          setQualityError(
+            `Could not read attached JD file "${jdAttachment.name}". Please re-attach it and try again.`
+          );
+          setRunRecords([]);
+          scrollToDispatchFeedback();
+          return;
         }
-      : undefined;
+      }
 
-    const working = [...targets];
-    setRunRecords(working);
+      const { subject: subjRendered, body: bodyRendered } = personalizeEmailContent(subject, body);
 
     for (let i = 0; i < working.length; i += 1) {
-      if (autoStepAbortRef.current) break;
-      if (working[i].status === 'sent' || working[i].status === 'skipped') continue;
+      if (killSwitchRef.current) {
+        break;
+      }
+      if (working[i].status === 'sent' || working[i].status === 'skipped') {
+        continue;
+      }
 
-      const { subject: subjRendered, body: bodyRendered } = personalizeEmailContent(
-        subject,
-        body,
-        working[i].candidate.firstName
-      );
+      working[i] = {
+        ...working[i],
+        status: 'sending',
+      };
+      setRunRecords([...working]);
+
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
 
       try {
-        const res = await fetch('/api/email-outreach/send-one', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            to: working[i].candidate.email,
+        if (mailClient === 'gmail_auto') {
+          const res = await sendSingleEmailViaGmailApi({
+            accessToken: activeToken,
+            toEmail: working[i].candidate.email,
             subject: subjRendered,
             body: bodyRendered,
             attachment: attachmentPayload,
-          }),
-        });
-        const data = (await res.json()) as { ok?: boolean; error?: string };
-        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-        if (res.ok && data.ok) {
+            signal: controller.signal,
+          });
+          const nowStr = new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
           working[i] = {
             ...working[i],
             status: 'sent',
             sentAt: nowStr,
-            clientUsed: 'smtp_relay',
+            clientUsed: 'gmail_api',
             subjectRendered: subjRendered,
             bodyRendered,
+            messageId: res.messageId,
           };
+          sentInRun += 1;
         } else {
+          const timeoutId = window.setTimeout(() => controller.abort(), 25_000);
+          try {
+            const res = await fetch('/api/email-outreach/send-one', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                to: working[i].candidate.email,
+                subject: subjRendered,
+                body: bodyRendered,
+                attachment: attachmentPayload,
+              }),
+              signal: controller.signal,
+            });
+            const data = (await res.json()) as { ok?: boolean; messageId?: string; error?: string };
+            const nowStr = new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            });
+
+            if (res.ok && data.ok) {
+              working[i] = {
+                ...working[i],
+                status: 'sent',
+                sentAt: nowStr,
+                clientUsed: 'smtp_relay',
+                subjectRendered: subjRendered,
+                bodyRendered,
+                messageId: data.messageId,
+              };
+              sentInRun += 1;
+            } else {
+              working[i] = {
+                ...working[i],
+                status: 'failed',
+                sentAt: nowStr,
+                clientUsed: 'smtp_relay',
+                subjectRendered: subjRendered,
+                bodyRendered,
+                error: data.error || 'Relay rejected email',
+              };
+            }
+          } finally {
+            window.clearTimeout(timeoutId);
+          }
+        }
+      } catch (err) {
+        if ((err instanceof DOMException && err.name === 'AbortError') && killSwitchRef.current) {
+          working[i] = {
+            ...working[i],
+            status: 'stopped',
+            clientUsed: mailClient === 'gmail_auto' ? 'gmail_api' : 'smtp_relay',
+            error: 'Stopped by Kill Switch',
+          };
+          setRunRecords([...working]);
+          break;
+        }
+
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          const nowStr = new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
           working[i] = {
             ...working[i],
             status: 'failed',
             sentAt: nowStr,
-            clientUsed: 'smtp_relay',
+            clientUsed: mailClient === 'gmail_auto' ? 'gmail_api' : 'smtp_relay',
             subjectRendered: subjRendered,
             bodyRendered,
-            error: data.error || 'Relay rejected email',
+            error: 'Request timed out after 25s',
+          };
+        } else if (err instanceof GmailSendAuthError) {
+          clearCachedGmailAccessToken();
+          setGmailToken(null);
+          setGmailAuthError(err.message);
+          working[i] = {
+            ...working[i],
+            status: 'stopped',
+            clientUsed: 'gmail_api',
+            error: err.message,
+          };
+          authFailed = true;
+          setRunRecords([...working]);
+          break;
+        } else {
+          const nowStr = new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
+          working[i] = {
+            ...working[i],
+            status: 'failed',
+            sentAt: nowStr,
+            clientUsed: mailClient === 'gmail_auto' ? 'gmail_api' : 'smtp_relay',
+            subjectRendered: subjRendered,
+            bodyRendered,
+            error: err instanceof Error ? err.message : 'Failed to send email',
           };
         }
-      } catch {
-        working[i] = {
-          ...working[i],
-          status: 'failed',
-          clientUsed: 'smtp_relay',
-          error: 'Network error during SMTP relay send',
-        };
       }
 
       setRunRecords([...working]);
-      setLastOpenedIdx(i);
-      setNextCursor(i + 1);
+
+      // Brief pacing delay (350ms) between emails so Gmail rate stays healthy and Kill Switch responds smoothly
+      if (i < working.length - 1 && !killSwitchRef.current) {
+        await sleepInterruptible(350, controller.signal);
+      }
     }
 
-    setIsAutoStepping(false);
+    if (killSwitchRef.current || authFailed) {
+      let stoppedCount = 0;
+      for (let j = 0; j < working.length; j += 1) {
+        if (working[j].status === 'queued' || working[j].status === 'sending') {
+          working[j] = {
+            ...working[j],
+            status: 'stopped',
+          };
+          stoppedCount += 1;
+        } else if (working[j].status === 'stopped') {
+          stoppedCount += 1;
+        }
+      }
+      setRunRecords([...working]);
+      if (killSwitchRef.current) {
+        setKillSwitchNotice(
+          `Kill Switch activated — halted sending after ${sentInRun} of ${working.length} emails (${stoppedCount} stopped).`
+        );
+      }
+    }
+    } catch (unexpectedErr) {
+      setQualityError(
+        unexpectedErr instanceof Error
+          ? unexpectedErr.message
+          : 'Unexpected error while running automated email batch.'
+      );
+      scrollToDispatchFeedback();
+    } finally {
+      activeAbortRef.current = null;
+      setIsAutoSending(false);
+    }
   };
 
   const handleDownloadDispatchCsv = () => {
@@ -666,40 +885,26 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
   };
 
   const handleResetBatch = () => {
-    autoStepAbortRef.current = true;
-    setIsAutoStepping(false);
+    killSwitchRef.current = true;
+    activeAbortRef.current?.abort();
+    setIsAutoSending(false);
     setRunRecords([]);
-    setNextCursor(null);
-    setLastOpenedIdx(null);
     setQualityError(null);
     setSmtpNotice(null);
+    setKillSwitchNotice(null);
   };
 
-  const isRunActive = nextCursor !== null && nextCursor < runRecords.length;
-  const isRunCompleted = nextCursor !== null && runRecords.length > 0 && nextCursor >= runRecords.length;
-
-  const primaryCtaLabel = useMemo(() => {
-    if (isRunCompleted) {
-      return `All ${runRecords.length} Sent · Start Over`;
-    }
-    if (isRunActive && nextCursor !== null) {
-      const nextCand = runRecords[nextCursor]?.candidate;
-      const displayName =
-        nextCand?.firstName || nextCand?.fullName || nextCand?.email.split('@')[0] || 'Next';
-      return `Open Next (#${nextCursor + 1} of ${runRecords.length} · ${displayName})`;
-    }
-    if (validCandidates.length > 0) {
-      return `Start 1-by-1 Send (${validCandidates.length} ${validCandidates.length === 1 ? 'Candidate' : 'Candidates'})`;
-    }
-    return 'Start 1-by-1 Send';
-  }, [isRunCompleted, isRunActive, nextCursor, runRecords, validCandidates.length]);
-
-  const lastOpenedRecord =
-    lastOpenedIdx !== null && runRecords[lastOpenedIdx] ? runRecords[lastOpenedIdx] : null;
+  const sentCount = runRecords.filter((r) => r.status === 'sent').length;
+  const stoppedCount = runRecords.filter((r) => r.status === 'stopped').length;
+  const hasResumableStopped = !isAutoSending && stoppedCount > 0;
+  const isAutoRunCompleted =
+    !isAutoSending &&
+    runRecords.length > 0 &&
+    runRecords.every((r) => r.status === 'sent' || r.status === 'skipped' || r.status === 'failed');
 
   const summaryQuietLine = useMemo(() => {
     if (!rawCandidatesText.trim() && uploadedFileRows.length === 0) {
-      return 'Paste candidate names and emails above, or upload Excel, CSV, or resume files.';
+      return 'Paste candidate emails above, or upload Excel, CSV, or resume files.';
     }
     const parts: string[] = [
       `${validCandidates.length} unique ${validCandidates.length === 1 ? 'candidate' : 'candidates'} ready`,
@@ -721,25 +926,67 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     parsedBatch.repairedCount,
   ]);
 
+  const pendingAutoTargetCount = useMemo(() => {
+    if (hasResumableStopped) {
+      return runRecords.filter((r) => r.status === 'queued' || r.status === 'stopped').length;
+    }
+    return validCandidates.length;
+  }, [hasResumableStopped, runRecords, validCandidates.length]);
+
   return (
     <div className="bg-slate-50 min-h-[calc(100vh-64px)] -mx-5 sm:-mx-8 -my-6 py-10">
       <div className="max-w-3xl mx-auto px-6 space-y-8">
         {/* MINIMAL HEADER */}
-        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <header className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-slate-900">
               Official Email Outreach
             </h1>
-            <p className="mt-1 text-sm text-slate-500">
-              Send personalized 1-by-1 role invites from your official Outlook or Gmail without IT setup.
-            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+              <span className="inline-flex items-center gap-1 font-medium text-slate-600">
+                <BookOpen className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                <span>User Manual:</span>
+              </span>
+              <a
+                href="#user-manual-gmail"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setManualModalTab('gmail');
+                }}
+                className="font-medium text-[#2859c5] hover:underline"
+              >
+                Gmail Setup Guide
+              </a>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <a
+                href="#user-manual-outlook"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setManualModalTab('outlook');
+                }}
+                className="font-medium text-[#2859c5] hover:underline"
+              >
+                Outlook / SMTP Guide
+              </a>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <a
+                href="#first-time-setup"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setFirstTimeSetupOpen(true);
+                }}
+                className="font-medium text-slate-600 hover:text-slate-900 hover:underline"
+              >
+                First-Time Setup
+              </a>
+            </div>
           </div>
 
           {/* Mail Client Pill Selector */}
           <div
             role="group"
-            aria-label="Default mail client"
-            className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-1 shadow-xs self-start sm:self-auto shrink-0"
+            aria-label="Mail delivery mode"
+            className="inline-flex flex-wrap items-center rounded-xl border border-slate-200 bg-white p-1 shadow-xs self-start sm:self-auto shrink-0"
           >
             {MAIL_CLIENT_OPTIONS.map((opt) => {
               const active = mailClient === opt.id;
@@ -747,8 +994,13 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setMailClient(opt.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  disabled={isAutoSending}
+                  onClick={() => {
+                    setMailClient(opt.id);
+                    setSmtpNotice(null);
+                    setQualityError(null);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                     active
                       ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -781,8 +1033,9 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
               <select
                 id="email-template-select"
                 value={selectedTemplateId}
+                disabled={isAutoSending}
                 onChange={(e) => handleSelectTemplate(e.target.value)}
-                className="flex-1 min-w-[220px] rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm text-slate-900 focus:border-slate-400 focus:outline-none cursor-pointer"
+                className="flex-1 min-w-[220px] rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm text-slate-900 focus:border-slate-400 focus:outline-none cursor-pointer disabled:opacity-60"
               >
                 {allTemplates.map((tpl) => (
                   <option key={tpl.id} value={tpl.id}>
@@ -793,8 +1046,9 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
 
               <button
                 type="button"
+                disabled={isAutoSending}
                 onClick={() => setShowSaveTemplateInput((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 py-2.5 px-3.5 text-sm font-medium text-slate-700 cursor-pointer whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 py-2.5 px-3.5 text-sm font-medium text-slate-700 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60"
               >
                 <Save className="w-4 h-4 text-slate-500" aria-hidden="true" />
                 <span>Save Current</span>
@@ -803,10 +1057,11 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
               {selectedTemplateObj?.isCustom && (
                 <button
                   type="button"
+                  disabled={isAutoSending}
                   onClick={() => handleDeleteCustomTemplate(selectedTemplateObj.id)}
                   title="Delete saved template"
                   aria-label="Delete saved template"
-                  className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 p-2.5 text-slate-500 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 p-2.5 text-slate-500 cursor-pointer transition-colors disabled:opacity-60"
                 >
                   <Trash2 className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -855,13 +1110,14 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             <input
               id="email-subject-input"
               type="text"
+              disabled={isAutoSending}
               value={subject}
               onChange={(e) => {
                 setSubject(e.target.value);
                 if (qualityError) setQualityError(null);
               }}
               placeholder="Opportunity: Senior AI / Software Engineer Role"
-              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50"
             />
           </div>
 
@@ -872,14 +1128,15 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             </label>
             <textarea
               id="email-body-textarea"
+              disabled={isAutoSending}
               value={body}
               onChange={(e) => {
                 setBody(e.target.value);
                 if (qualityError) setQualityError(null);
               }}
               rows={7}
-              placeholder="Hello {CandidateName},&#10;&#10;Write your personalized role invitation..."
-              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none resize-y"
+              placeholder="Hello,&#10;&#10;Write the exact message you want sent to every candidate..."
+              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none resize-y disabled:bg-slate-50"
             />
           </div>
 
@@ -900,8 +1157,9 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             {!jdAttachment ? (
               <button
                 type="button"
+                disabled={isAutoSending}
                 onClick={() => jdFileInputRef.current?.click()}
-                className="w-full rounded-xl border border-dashed border-slate-300 hover:border-slate-400 bg-slate-50/60 hover:bg-slate-50 py-3 px-4 flex items-center justify-center gap-2 text-sm font-medium text-slate-600 cursor-pointer transition-colors"
+                className="w-full rounded-xl border border-dashed border-slate-300 hover:border-slate-400 bg-slate-50/60 hover:bg-slate-50 py-3 px-4 flex items-center justify-center gap-2 text-sm font-medium text-slate-600 cursor-pointer transition-colors disabled:opacity-50"
               >
                 <Paperclip className="w-4 h-4 text-slate-500" aria-hidden="true" />
                 <span>Attach JD File (.pdf, .docx, .doc, .txt)</span>
@@ -919,9 +1177,10 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 </div>
                 <button
                   type="button"
+                  disabled={isAutoSending}
                   onClick={() => setJdAttachment(null)}
                   aria-label="Remove JD attachment"
-                  className="rounded-lg p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+                  className="rounded-lg p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer disabled:opacity-40"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -956,7 +1215,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             />
             <button
               type="button"
-              disabled={isImportingFiles}
+              disabled={isImportingFiles || isAutoSending}
               onClick={() => excelInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 py-2 px-3.5 text-sm font-medium text-slate-700 cursor-pointer whitespace-nowrap transition-colors"
             >
@@ -981,7 +1240,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             />
             <button
               type="button"
-              disabled={isImportingFiles}
+              disabled={isImportingFiles || isAutoSending}
               onClick={() => resumeInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 py-2 px-3.5 text-sm font-medium text-slate-700 cursor-pointer whitespace-nowrap transition-colors"
             >
@@ -991,8 +1250,9 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
 
             <button
               type="button"
+              disabled={isAutoSending}
               onClick={handleLoadSample}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 py-2 px-3.5 text-sm font-medium text-slate-700 cursor-pointer whitespace-nowrap transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 py-2 px-3.5 text-sm font-medium text-slate-700 cursor-pointer whitespace-nowrap transition-colors"
             >
               <Sparkles className="w-4 h-4 text-slate-500" aria-hidden="true" />
               <span>Load Sample</span>
@@ -1001,8 +1261,9 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             {(rawCandidatesText || uploadedFileRows.length > 0) && (
               <button
                 type="button"
+                disabled={isAutoSending}
                 onClick={handleClearCandidates}
-                className="ml-auto inline-flex items-center gap-1 rounded-xl py-2 px-3 text-sm font-medium text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                className="ml-auto inline-flex items-center gap-1 rounded-xl py-2 px-3 text-sm font-medium text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap disabled:opacity-40"
               >
                 <span>Clear</span>
               </button>
@@ -1012,21 +1273,21 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
           {/* Paste Area */}
           <div className="space-y-2">
             <label htmlFor="email-candidates-paste" className="sr-only">
-              Candidate names and emails
+              Candidate emails
             </label>
             <textarea
               id="email-candidates-paste"
+              disabled={isAutoSending}
               value={rawCandidatesText}
               onChange={(e) => {
                 setRawCandidatesText(e.target.value);
                 if (qualityError) setQualityError(null);
               }}
               rows={6}
-              placeholder="Paste Name, Email · Name <email@domain.com> · Excel tab rows · or raw emails&#10;Karthik Menon, karthik.menon@gmail.com&#10;Priya Nair <priya.nair@outlook.com>"
-              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none resize-y"
+              placeholder="Paste emails, Name <email@domain.com>, or Excel rows&#10;karthik.menon@gmail.com&#10;priya.nair@outlook.com"
+              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none resize-y disabled:bg-slate-50"
             />
 
-            {/* Single Quiet Summary Line */}
             <p className="text-xs font-medium text-slate-600 tabular-nums">
               {summaryQuietLine}
             </p>
@@ -1133,61 +1394,181 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
           )}
         </section>
 
-        {/* STEP 3 · SEND 1-BY-1 (CLEAN ACTION CARD) */}
+        {/* STEP 3 · SEND ALL AUTOMATICALLY (CLEAN ACTION CARD + KILL SWITCH) */}
         <section className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-7 space-y-5">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-semibold tabular-nums shrink-0">
               3
             </span>
             <h2 className="text-base font-semibold text-slate-900">
-              Send 1-by-1
+              Send All (Individual To:)
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={isAutoStepping}
-              onClick={handlePrimarySendAction}
-              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
-            >
-              {isRunActive ? (
-                <Send className="w-4 h-4" aria-hidden="true" />
+          {mailClient === 'gmail_auto' && (
+            <div className="space-y-4">
+              {!gmailToken ? (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3">
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Connect the official Gmail or Google Workspace account you want to send from (separate from your ATS login{atsEmail ? ` ${atsEmail}` : ''}).
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isConnectingGmail || isAutoSending}
+                    onClick={() => void handleConnectGmail()}
+                    className="inline-flex items-center gap-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-800 shadow-xs transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <svg className="w-[16px] h-[16px]" viewBox="0 0 48 48" aria-hidden="true">
+                      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                    </svg>
+                    <span>{isConnectingGmail ? 'Connecting Gmail…' : 'Sign in with Google'}</span>
+                  </button>
+                </div>
               ) : (
-                <Play className="w-4 h-4" aria-hidden="true" />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span>
+                    Sending from Gmail:{' '}
+                    <strong className="font-semibold text-slate-800">
+                      {gmailUser?.email || 'Connected Account'}
+                    </strong>
+                    {atsEmail && gmailUser?.email && gmailUser.email.toLowerCase() !== atsEmail.toLowerCase()
+                      ? ` · ATS login (${atsEmail}) kept separate`
+                      : atsEmail
+                        ? ' · Switch below if you prefer your official work email'
+                        : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isAutoSending}
+                    onClick={() => void handleDisconnectGmail()}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer disabled:opacity-40"
+                  >
+                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Switch Sender Email</span>
+                  </button>
+                </div>
               )}
-              <span>{primaryCtaLabel}</span>
-            </button>
 
-            {isRunActive && (
-              <button
-                type="button"
-                disabled={isAutoStepping}
-                onClick={handleSkipCurrent}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 py-3 px-4 text-sm font-medium text-slate-700 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                <SkipForward className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                <span>Skip Current</span>
-              </button>
-            )}
+              <div className="flex flex-wrap items-center gap-3">
+                {isAutoSending ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex items-center gap-2 rounded-xl bg-slate-900 opacity-85 py-3 px-5 text-sm font-semibold text-white whitespace-nowrap"
+                    >
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>
+                        Sending All {sentCount}/{runRecords.length}…
+                      </span>
+                    </button>
 
-            <button
-              type="button"
-              disabled={isAutoStepping}
-              onClick={() => void handleAutoStepSmtp()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 py-3 px-4 text-sm font-medium text-slate-600 hover:text-slate-900 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              {isAutoStepping ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={handleTriggerKillSwitch}
+                      className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors shadow-xs"
+                    >
+                      <OctagonX className="w-4 h-4" aria-hidden="true" />
+                      <span>Kill Switch · Stop Now</span>
+                    </button>
+                  </>
+                ) : isAutoRunCompleted ? (
+                  <button
+                    type="button"
+                    onClick={handleResetBatch}
+                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                    <span>All {sentCount} Sent · Start New Batch</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isConnectingGmail}
+                    onClick={() => void handleRequestAutomatedSend()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Send className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      {hasResumableStopped
+                        ? `Resume Send All (${pendingAutoTargetCount} Remaining)`
+                        : pendingAutoTargetCount > 0
+                          ? `Send All (${pendingAutoTargetCount} ${pendingAutoTargetCount === 1 ? 'Candidate' : 'Candidates'})`
+                          : 'Send All'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {gmailAuthError && (
+                <p className="text-xs font-medium text-rose-700">{gmailAuthError}</p>
+              )}
+            </div>
+          )}
+
+          {mailClient === 'smtp_auto' && (
+            <div className="flex flex-wrap items-center gap-3">
+              {isAutoSending ? (
+                <>
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 opacity-85 py-3 px-5 text-sm font-semibold text-white whitespace-nowrap"
+                  >
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <span>Sending All {sentCount}/{runRecords.length} via SMTP…</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleTriggerKillSwitch}
+                    className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors shadow-xs"
+                  >
+                    <OctagonX className="w-4 h-4" aria-hidden="true" />
+                    <span>Kill Switch · Stop Now</span>
+                  </button>
+                </>
+              ) : isAutoRunCompleted ? (
+                <button
+                  type="button"
+                  onClick={handleResetBatch}
+                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                  <span>All {sentCount} Sent · Start New Batch</span>
+                </button>
               ) : (
-                <Mail className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                <button
+                  type="button"
+                  disabled={isCheckingRelay}
+                  onClick={() => void handleRequestAutomatedSend()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  {isCheckingRelay ? (
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isCheckingRelay
+                      ? 'Checking SMTP…'
+                      : hasResumableStopped
+                        ? `Resume Send All (${pendingAutoTargetCount} Remaining)`
+                        : pendingAutoTargetCount > 0
+                          ? `Send All via SMTP (${pendingAutoTargetCount})`
+                          : 'Send All via SMTP'}
+                  </span>
+                </button>
               )}
-              <span>{isAutoStepping ? 'Sending via Relay…' : 'Auto-Step Mode (SMTP / Relay)'}</span>
-            </button>
-          </div>
+            </div>
+          )}
         </section>
 
-        {/* QUALITY GATE ALERT OR SMTP NOTICE (STRICTLY BELOW STEP 3) */}
+        <div ref={dispatchSectionRef}>
+        {/* QUALITY GATE / SMTP / KILL SWITCH ALERTS (STRICTLY BELOW STEP 3) */}
         {qualityError && (
           <div
             role="alert"
@@ -1208,8 +1589,31 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
           >
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <p className="font-semibold">SMTP Relay Not Configured</p>
+              <p className="font-semibold">Outlook / Company SMTP Relay Not Configured</p>
               <p className="mt-0.5 text-amber-800">{smtpNotice}</p>
+              <a
+                href="#user-manual-outlook"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setManualModalTab('outlook');
+                }}
+                className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-amber-900 underline hover:text-amber-700"
+              >
+                <span>Open Outlook / Company SMTP Setup Manual</span>
+              </a>
+            </div>
+          </div>
+        )}
+
+        {killSwitchNotice && (
+          <div
+            role="status"
+            className="mt-8 bg-white rounded-2xl border border-rose-200 shadow-xs p-5 flex items-start gap-3 text-sm text-rose-900"
+          >
+            <OctagonX className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Batch Stopped by Kill Switch</p>
+              <p className="mt-0.5 text-rose-700">{killSwitchNotice}</p>
             </div>
           </div>
         )}
@@ -1217,136 +1621,78 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
         {/* PROGRESS & DISPATCH LOG (STRICTLY BELOW STEP 3, ONLY AFTER SEND STARTS) */}
         {runRecords.length > 0 && (
           <div className="mt-8 space-y-6">
-            {/* Current / Last Opened Card */}
-            {lastOpenedRecord && lastOpenedIdx !== null && (
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-7 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-slate-500">
-                      Last Opened Recipient
-                    </p>
-                    <p className="mt-1 text-base font-semibold text-slate-900">
-                      #{lastOpenedIdx + 1} ·{' '}
-                      {lastOpenedRecord.candidate.fullName ||
-                        lastOpenedRecord.candidate.firstName ||
-                        'Candidate'}{' '}
-                      ·{' '}
-                      <span className="font-mono text-sm font-normal text-slate-600">
-                        {lastOpenedRecord.candidate.email}
-                      </span>
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const text =
-                          lastOpenedRecord.bodyRendered ||
-                          personalizeEmailContent(
-                            subject,
-                            body,
-                            lastOpenedRecord.candidate.firstName
-                          ).body;
-                        void navigator.clipboard?.writeText(text);
-                        setCopiedBodyIdx(lastOpenedIdx);
-                        window.setTimeout(() => setCopiedBodyIdx(null), 1800);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 py-2 px-3.5 text-xs font-semibold text-slate-700 cursor-pointer"
-                    >
-                      {copiedBodyIdx === lastOpenedIdx ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                      )}
-                      <span>{copiedBodyIdx === lastOpenedIdx ? 'Copied' : 'Copy Body'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        launchIndividualCompose(lastOpenedRecord.candidate, mailClient)
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 py-2 px-3.5 text-xs font-semibold text-slate-700 cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                      <span>Re-open</span>
-                    </button>
-                  </div>
+            {/* Live Dispatch Log */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-7 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Live Dispatch Log
+                  </h3>
+                  <p className="text-xs font-medium text-slate-500 tabular-nums mt-0.5">
+                    {sentCount} / {runRecords.length} sent
+                    {stoppedCount > 0 ? ` · ${stoppedCount} stopped` : ''}
+                  </p>
                 </div>
 
-                {jdAttachment && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs font-medium text-amber-900 flex items-center gap-2">
-                    <Paperclip className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
-                    <span>
-                      Remember to attach{' '}
-                      <strong className="font-semibold">{jdAttachment.name}</strong> in the compose window.
-                    </span>
-                  </div>
+                {isAutoSending && (
+                  <button
+                    type="button"
+                    onClick={handleTriggerKillSwitch}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 py-2 px-3.5 text-xs font-semibold text-white cursor-pointer transition-colors"
+                  >
+                    <OctagonX className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Kill Switch · Stop Now</span>
+                  </button>
                 )}
-              </div>
-            )}
-
-            {/* Clean 1-by-1 Progress List */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-7 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-base font-semibold text-slate-900">
-                  1-by-1 Dispatch Progress
-                </h3>
-                <span className="text-xs font-medium text-slate-500 tabular-nums">
-                  {runRecords.filter((r) => r.status === 'sent').length} / {runRecords.length} sent
-                </span>
               </div>
 
               <ul className="divide-y divide-slate-100">
-                {runRecords.map((rec, idx) => {
-                  const isUpNext = isRunActive && idx === nextCursor;
-                  const labelName =
-                    rec.candidate.fullName ||
-                    rec.candidate.firstName ||
-                    rec.candidate.email.split('@')[0];
-
-                  return (
-                    <li
-                      key={rec.candidate.id}
-                      className="py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-medium text-slate-900">{labelName}</span>
-                        <span className="text-slate-300 mx-2">·</span>
-                        <span className="font-mono text-xs text-slate-600">
-                          {rec.candidate.email}
+                {runRecords.map((rec, idx) => (
+                  <li
+                    key={rec.candidate.id}
+                    className="py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="font-mono text-xs text-slate-700">
+                        {rec.candidate.email}
+                      </span>
+                      {rec.candidate.fullName && (
+                        <span className="text-xs text-slate-400">
+                          ({rec.candidate.fullName})
                         </span>
-                      </div>
+                      )}
+                    </div>
 
-                      <div className="flex items-center gap-3 shrink-0 tabular-nums text-xs">
-                        {rec.status === 'sent' && (
-                          <span className="font-semibold text-emerald-700">
-                            Sent {idx + 1}/{runRecords.length}
-                            {rec.sentAt ? ` · ${rec.sentAt}` : ''}
-                          </span>
-                        )}
-                        {rec.status === 'skipped' && (
-                          <span className="font-medium text-slate-500">Skipped</span>
-                        )}
-                        {rec.status === 'failed' && (
-                          <span className="font-semibold text-rose-700">
-                            Failed{rec.error ? ` (${rec.error})` : ''}
-                          </span>
-                        )}
-                        {rec.status === 'queued' && (
-                          <span
-                            className={`font-medium ${
-                              isUpNext ? 'text-slate-900 font-semibold' : 'text-slate-400'
-                            }`}
-                          >
-                            {isUpNext ? `Up Next ${idx + 1}/${runRecords.length}` : 'Queued'}
-                          </span>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
+                    <div className="flex items-center gap-3 shrink-0 tabular-nums text-xs">
+                      {rec.status === 'sending' && (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          <span>Sending…</span>
+                        </span>
+                      )}
+                      {rec.status === 'sent' && (
+                        <span className="font-semibold text-emerald-700">
+                          Sent {idx + 1}/{runRecords.length}
+                          {rec.sentAt ? ` · ${rec.sentAt}` : ''}
+                        </span>
+                      )}
+                      {rec.status === 'stopped' && (
+                        <span className="font-semibold text-rose-700">Stopped</span>
+                      )}
+                      {rec.status === 'skipped' && (
+                        <span className="font-medium text-slate-500">Skipped</span>
+                      )}
+                      {rec.status === 'failed' && (
+                        <span className="font-semibold text-rose-700">
+                          Failed{rec.error ? ` (${rec.error})` : ''}
+                        </span>
+                      )}
+                      {rec.status === 'queued' && (
+                        <span className="font-medium text-slate-400">Queued</span>
+                      )}
+                    </div>
+                  </li>
+                ))}
               </ul>
 
               {/* Footer Actions */}
@@ -1362,8 +1708,9 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
 
                 <button
                   type="button"
+                  disabled={isAutoSending}
                   onClick={handleResetBatch}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 py-2 px-3.5 text-sm font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 py-2 px-3.5 text-sm font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4 text-slate-500" aria-hidden="true" />
                   <span>Reset Batch</span>
@@ -1372,7 +1719,364 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             </div>
           </div>
         )}
+        </div>
       </div>
+
+      {/* MANDATORY CONFIRMATION DIALOG BEFORE SENDING AUTOMATED BATCH */}
+      {confirmModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-email-batch-title"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-lg max-w-md w-full p-6 space-y-4">
+            <h3 id="confirm-email-batch-title" className="text-base font-semibold text-slate-900">
+              Send All {pendingAutoTargetCount}{' '}
+              {pendingAutoTargetCount === 1 ? 'Email' : 'Emails'} Automatically?
+            </h3>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-1.5 text-xs text-slate-700">
+              <p>
+                <span className="font-semibold text-slate-900">Sender:</span>{' '}
+                {mailClient === 'gmail_auto'
+                  ? `Gmail (${gmailUser?.email || 'Connected Google Account'})`
+                  : `SMTP Relay (${smtpFromEmail})`}
+              </p>
+              <p>
+                <span className="font-semibold text-slate-900">Delivery:</span>{' '}
+                {pendingAutoTargetCount} separate individual To: emails (never BCC)
+              </p>
+              <p className="truncate">
+                <span className="font-semibold text-slate-900">Subject:</span> {subject.trim()}
+              </p>
+              {jdAttachment && (
+                <p className="truncate">
+                  <span className="font-semibold text-slate-900">Attachment:</span>{' '}
+                  {jdAttachment.name}
+                </p>
+              )}
+            </div>
+
+            <p className="text-xs text-slate-500">
+              Every candidate receives their own individual email automatically. You can hit{' '}
+              <strong className="font-semibold text-rose-700">Kill Switch · Stop Now</strong>{' '}
+              anytime after starting to stop remaining emails immediately.
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmModalOpen(false)}
+                className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmAutomatedSend()}
+                className="rounded-xl bg-slate-900 hover:bg-slate-800 px-4 py-2 text-sm font-semibold text-white cursor-pointer"
+              >
+                Send All Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FIRST-TIME SETUP CHOOSER MODAL (GMAIL / OUTLOOK / BOTH) */}
+      {firstTimeSetupOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="first-time-setup-title"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-lg max-w-lg w-full p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="first-time-setup-title" className="text-base font-semibold text-slate-900">
+                  First-Time Setup: How Will You Send Emails?
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Choose your official sending option below. You can keep both open and switch anytime.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCompleteFirstTimeSetup('both')}
+                aria-label="Close first-time setup"
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="rounded-xl border border-slate-200 hover:border-slate-300 bg-slate-50/60 p-4 space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      1. Official Gmail / Google Workspace (Zero IT Setup)
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Connect your official Gmail once via Google Sign-In (separate from ATS login) and Send All automatically.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCompleteFirstTimeSetup('gmail')}
+                    className="rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer shrink-0"
+                  >
+                    Use Gmail
+                  </button>
+                </div>
+                <a
+                  href="#user-manual-gmail"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setManualModalTab('gmail');
+                  }}
+                  className="inline-block text-xs font-medium text-[#2859c5] hover:underline"
+                >
+                  Read Gmail Setup Manual →
+                </a>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 hover:border-slate-300 bg-slate-50/60 p-4 space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      2. Official Outlook / Microsoft 365 / Company SMTP
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Send All automatically through your company&apos;s Outlook 365 or corporate SMTP relay configured by IT.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCompleteFirstTimeSetup('outlook')}
+                    className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800 cursor-pointer shrink-0"
+                  >
+                    Use Outlook
+                  </button>
+                </div>
+                <a
+                  href="#user-manual-outlook"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setManualModalTab('outlook');
+                  }}
+                  className="inline-block text-xs font-medium text-[#2859c5] hover:underline"
+                >
+                  Read Outlook / SMTP Setup Manual →
+                </a>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 hover:border-slate-300 bg-white p-4 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    3. I Use Both (Keep Both Open)
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    Switch freely between Gmail (Auto) and Outlook / SMTP (Auto) anytime in the header.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCompleteFirstTimeSetup('both')}
+                  className="rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-800 cursor-pointer shrink-0"
+                >
+                  Keep Both
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* USER MANUAL MODAL (GMAIL AUTO & OUTLOOK / COMPANY SMTP) */}
+      {manualModalTab && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="email-user-manual-title"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-lg max-w-xl w-full max-h-[88vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-slate-700" aria-hidden="true" />
+                <h3 id="email-user-manual-title" className="text-base font-semibold text-slate-900">
+                  Official Email Outreach — User Manual
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualModalTab(null)}
+                aria-label="Close user manual"
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="px-6 pt-4 flex items-center gap-2 border-b border-slate-100 pb-3">
+              <button
+                type="button"
+                onClick={() => setManualModalTab('gmail')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                  manualModalTab === 'gmail'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Gmail / Workspace (Auto)
+              </button>
+              <button
+                type="button"
+                onClick={() => setManualModalTab('outlook')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                  manualModalTab === 'outlook'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Outlook / Company SMTP (Auto)
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4 text-sm text-slate-700">
+              {manualModalTab === 'gmail' ? (
+                <>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs leading-relaxed">
+                    <p className="font-semibold text-slate-900">
+                      Zero IT Setup — Connect Your Official Gmail &amp; Send All Automatically
+                    </p>
+                    <ol className="list-decimal pl-4 space-y-1.5">
+                      <li>
+                        <strong>Separate from ATS Login:</strong> Your ATS login (e.g.{' '}
+                        <span className="font-mono">{atsEmail || 'your-login@gmail.com'}</span>) is
+                        only for accessing this portal. You can connect a completely different
+                        official Gmail or Google Workspace address to send candidate emails.
+                      </li>
+                      <li>
+                        <strong>One-Time Sign-In:</strong> Select <strong>Gmail (Auto)</strong> in
+                        the top-right switcher and click <strong>Sign in with Google</strong> in
+                        Step 3 (or click <strong>Send All</strong> directly). Choose your official
+                        sender account and allow <em>Send email on your behalf</em>.
+                      </li>
+                      <li>
+                        <strong>Switch Sender Anytime:</strong> Click{' '}
+                        <strong>Switch Sender Email</strong> in Step 3 whenever you want to send
+                        from another Gmail account. Logging out or switching ATS users clears the
+                        sender session automatically so nobody else shares your token.
+                      </li>
+                      <li>
+                        <strong>Blast 30+ Emails + Kill Switch:</strong> Paste or upload candidates,
+                        optionally attach a JD (up to 3.5 MB), click <strong>Send All</strong>, and
+                        confirm once. Every candidate gets an individual <code>To:</code> email (never
+                        BCC). Hit <strong>Kill Switch · Stop Now</strong> anytime to halt unsent
+                        emails immediately.
+                      </li>
+                      <li>
+                        <strong>OAuth Testing Note:</strong> While the Google OAuth app is in
+                        Testing mode, add any separate official Gmail sender addresses under{' '}
+                        <em>Google Cloud Console → Audience → Test users</em>.
+                      </li>
+                    </ol>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <a
+                      href="https://support.google.com/mail/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-[#2859c5] hover:underline"
+                    >
+                      <span>Official Google Gmail Help Center</span>
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCompleteFirstTimeSetup('gmail');
+                        setManualModalTab(null);
+                      }}
+                      className="rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Switch to Gmail (Auto)
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs leading-relaxed">
+                    <p className="font-semibold text-slate-900">
+                      Company Config — Official Outlook 365 / Corporate SMTP Auto Blast
+                    </p>
+                    <ol className="list-decimal pl-4 space-y-1.5">
+                      <li>
+                        <strong>One-Time Server Config (IT / Admin):</strong> Configure these
+                        environment variables on the server for Microsoft 365 / Outlook or your
+                        company mail server:
+                        <div className="mt-1.5 rounded-lg border border-slate-200 bg-white p-2.5 font-mono text-[11px] text-slate-800 space-y-0.5">
+                          <div>SMTP_HOST=&quot;smtp.office365.com&quot;</div>
+                          <div>SMTP_PORT=&quot;587&quot;</div>
+                          <div>SMTP_USER=&quot;talent@yourcompany.com&quot;</div>
+                          <div>SMTP_PASS=&quot;your-app-or-mailbox-password&quot;</div>
+                          <div>SMTP_FROM=&quot;talent@yourcompany.com&quot;</div>
+                        </div>
+                      </li>
+                      <li>
+                        <strong>Microsoft 365 Admin Setting:</strong> In{' '}
+                        <em>Microsoft 365 Admin Center → Users → Mail → Manage email apps</em>,
+                        enable <strong>Authenticated SMTP</strong> for the sending mailbox (use an
+                        App Password if MFA is turned on).
+                      </li>
+                      <li>
+                        <strong>Send All Automatically:</strong> Select{' '}
+                        <strong>Outlook / SMTP (Auto)</strong> in the top-right switcher, add 30+
+                        candidates, attach your JD, and click <strong>Send All via SMTP</strong>.
+                        Every email is delivered individually in <code>To:</code> with live progress
+                        and <strong>Kill Switch · Stop Now</strong>.
+                      </li>
+                      <li>
+                        <strong>Why Browser Outlook Tabs Require Clicks:</strong> Without SMTP or
+                        OAuth connected, web browsers block websites from clicking Send or attaching
+                        files inside external <code>outlook.office.com</code> tabs. Company SMTP
+                        enables 100% hands-free sending.
+                      </li>
+                    </ol>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <a
+                      href="https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-[#2859c5] hover:underline"
+                    >
+                      <span>Microsoft 365 Authenticated SMTP Guide</span>
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCompleteFirstTimeSetup('outlook');
+                        setManualModalTab(null);
+                      }}
+                      className="rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Switch to Outlook / SMTP (Auto)
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

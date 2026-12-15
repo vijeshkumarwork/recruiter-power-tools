@@ -1,4 +1,4 @@
-export type MailClientMode = 'outlook_web' | 'gmail_web' | 'outlook_desktop';
+export type MailClientMode = 'gmail_auto' | 'smtp_auto' | 'outlook_web' | 'outlook_desktop';
 
 export const OFFICIAL_MAIL_WINDOW_NAME = 'official_mail_compose';
 
@@ -13,8 +13,8 @@ export interface EmailTemplateItem {
 export interface EmailCandidate {
   id: string;
   email: string; // normalized lowercase valid email
-  fullName: string; // display name (from input or inferred from email)
-  firstName: string; // greeting name for Hello {CandidateName}, ('' if none)
+  fullName: string; // display label in dispatch log (never injected into message body)
+  firstName: string; // preserved only for optional log display
   rawInput: string;
   repaired: boolean;
   source: string;
@@ -35,15 +35,16 @@ export interface ParsedEmailBatchResult {
   repairedCount: number;
 }
 
-export type DispatchStatus = 'queued' | 'sent' | 'skipped' | 'failed';
+export type DispatchStatus = 'queued' | 'sending' | 'sent' | 'skipped' | 'failed' | 'stopped';
 
 export interface EmailDispatchRecord {
   candidate: EmailCandidate;
   status: DispatchStatus;
   sentAt?: string;
-  clientUsed?: MailClientMode | 'smtp_relay';
+  clientUsed?: MailClientMode | 'gmail_api' | 'smtp_relay';
   subjectRendered?: string;
   bodyRendered?: string;
+  messageId?: string;
   error?: string;
 }
 
@@ -52,7 +53,7 @@ export const DEFAULT_EMAIL_TEMPLATES: EmailTemplateItem[] = [
     id: 'role-invite-ai-tech',
     name: 'Role Invitation — AI / Tech',
     subject: 'Opportunity: Senior AI / Software Engineer Role',
-    body: `Hello {CandidateName},
+    body: `Hello,
 
 I came across your profile and thought your engineering background aligns closely with a Senior AI / Software Engineer role we are currently hiring for.
 
@@ -66,7 +67,7 @@ Recruiting Team`,
     id: 'quick-follow-up',
     name: 'Quick Follow-Up',
     subject: 'Following up: Engineering role conversation',
-    body: `Hello {CandidateName},
+    body: `Hello,
 
 Wanted to briefly follow up on my earlier note regarding the engineering opportunity on our team.
 
@@ -80,7 +81,7 @@ Recruiting Team`,
     id: 'passive-talent-checkin',
     name: 'Passive Talent Check-In',
     subject: 'Quick note regarding your background',
-    body: `Hello {CandidateName},
+    body: `Hello,
 
 I noticed your recent engineering work and wanted to connect directly. Even if you are not actively exploring right now, I would love to keep you posted on high-impact roles tailored to your background.
 
@@ -205,7 +206,6 @@ export function inferFirstNameFromEmail(normalizedEmail: string): string {
 
   for (const seg of segments) {
     if (GENERIC_MAILBOX_PREFIXES.has(seg)) continue;
-    // Strip trailing numbers if followed by digits (e.g., rahul94 -> rahul)
     const alphaLead = seg.replace(/\d+$/, '');
     if (alphaLead.length >= 2 && /^[a-z]+$/i.test(alphaLead)) {
       return toTitleWord(alphaLead);
@@ -281,7 +281,6 @@ export function parseEmailCandidatesFromText(
       return;
     }
 
-    // Multiple emails on the same line (e.g., comma-separated)
     for (const token of matches) {
       rawTokensFound.push({ rawEmail: token, nameHint: '', lineIndex });
     }
@@ -334,7 +333,6 @@ export function deduplicateAndNormalizeEmailEntries(
 
     if (existing) {
       duplicateCount += 1;
-      // Prefer a fuller explicit name if existing was inferred or shorter
       const betterFull =
         fullName.length > existing.fullName.length ? fullName : existing.fullName;
       const betterFirst =
@@ -370,33 +368,23 @@ export function deduplicateAndNormalizeEmailEntries(
   };
 }
 
+/**
+ * Preserves the user's exact authored Subject and Message Body verbatim without
+ * injecting any candidate name ("Hello XXXXX" is left completely up to the user).
+ */
 export function personalizeEmailContent(
   subjectTemplate: string,
   bodyTemplate: string,
-  firstName: string
+  _firstName?: string
 ): { subject: string; body: string } {
-  const cleanName = firstName.trim();
-
-  const applyTemplate = (tpl: string): string => {
-    if (cleanName) {
-      return tpl.replace(/\{CandidateName\}/gi, cleanName);
-    }
-    // Fallback cleanly when no name exists: "Hello {CandidateName}," -> "Hello,"
-    return tpl
-      .replace(/(\b(?:Hello|Hi|Dear|Hey))\s+\{CandidateName\}/gi, '$1')
-      .replace(/\{CandidateName\}/gi, '')
-      .replace(/[ \t]+,/g, ',')
-      .replace(/[ \t]{2,}/g, ' ');
-  };
-
   return {
-    subject: applyTemplate(subjectTemplate).trim(),
-    body: applyTemplate(bodyTemplate).trim(),
+    subject: subjectTemplate.trim(),
+    body: bodyTemplate.trim(),
   };
 }
 
 export function buildMailLaunchUrl(params: {
-  client: MailClientMode;
+  client: 'outlook_web' | 'outlook_desktop';
   toEmail: string;
   subject: string;
   body: string;
@@ -405,16 +393,227 @@ export function buildMailLaunchUrl(params: {
   const encSubject = encodeURIComponent(params.subject);
   const encBody = encodeURIComponent(params.body);
 
-  if (params.client === 'gmail_web') {
-    return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(email)}&su=${encSubject}&body=${encBody}`;
-  }
-
   if (params.client === 'outlook_desktop') {
     return `mailto:${email}?subject=${encSubject}&body=${encBody}`;
   }
 
-  // Default: Outlook Web official deeplink
   return `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(email)}&subject=${encSubject}&body=${encBody}`;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function wrapBase64Lines(b64: string): string {
+  const clean = b64.replace(/\s+/g, '');
+  const lines: string[] = [];
+  for (let i = 0; i < clean.length; i += 76) {
+    lines.push(clean.slice(i, i + 76));
+  }
+  return lines.join('\r\n');
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function encodeMimeHeaderSubject(subject: string): string {
+  const clean = sanitizeHeaderValue(subject);
+  if (/^[\x20-\x7E]*$/.test(clean)) {
+    return clean;
+  }
+  const b64 = bytesToBase64(new TextEncoder().encode(clean));
+  return `=?UTF-8?B?${b64}?=`;
+}
+
+export interface EmailMimeAttachment {
+  filename: string;
+  contentBase64: string;
+  contentType?: string;
+}
+
+/**
+ * Builds an RFC 2822 raw MIME message encoded as base64url for Gmail API users.messages.send.
+ * Always addresses a single candidate in the To: header (never BCC).
+ */
+export function buildRawMimeEmail(params: {
+  toEmail: string;
+  subject: string;
+  body: string;
+  attachment?: EmailMimeAttachment;
+}): string {
+  const toClean = sanitizeHeaderValue(params.toEmail).toLowerCase();
+  const encodedSubject = encodeMimeHeaderSubject(params.subject);
+  const bodyNormalized = params.body.replace(/\r?\n/g, '\r\n');
+  const bodyBase64 = wrapBase64Lines(
+    bytesToBase64(new TextEncoder().encode(bodyNormalized))
+  );
+
+  let rawMime: string;
+
+  if (params.attachment?.contentBase64) {
+    const boundary = `rp_boundary_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const safeFilename = sanitizeHeaderValue(params.attachment.filename || 'JD_Attachment').replace(/"/g, "'");
+    const mimeType = sanitizeHeaderValue(
+      params.attachment.contentType || 'application/octet-stream'
+    );
+    const wrappedAttachment = wrapBase64Lines(params.attachment.contentBase64);
+
+    rawMime = [
+      `To: ${toClean}`,
+      `Subject: ${encodedSubject}`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      bodyBase64,
+      '',
+      `--${boundary}`,
+      `Content-Type: ${mimeType}; name="${safeFilename}"`,
+      'Content-Transfer-Encoding: base64',
+      `Content-Disposition: attachment; filename="${safeFilename}"`,
+      '',
+      wrappedAttachment,
+      `--${boundary}--`,
+    ].join('\r\n');
+  } else {
+    rawMime = [
+      `To: ${toClean}`,
+      `Subject: ${encodedSubject}`,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      bodyBase64,
+    ].join('\r\n');
+  }
+
+  return toBase64Url(new TextEncoder().encode(rawMime));
+}
+
+export class GmailSendAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GmailSendAuthError';
+  }
+}
+
+export const GMAIL_API_TIMEOUT_MS = 25_000;
+const MAX_GMAIL_SIMPLE_ATTACHMENT_BYTES = 3_500_000;
+
+export async function sendSingleEmailViaGmailApi(params: {
+  accessToken: string;
+  toEmail: string;
+  subject: string;
+  body: string;
+  attachment?: EmailMimeAttachment;
+  signal?: AbortSignal;
+}): Promise<{ messageId: string }> {
+  if (!params.accessToken) {
+    throw new GmailSendAuthError('Gmail session expired or missing access token.');
+  }
+
+  if (params.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  if (params.attachment?.contentBase64) {
+    const estimatedBytes = Math.floor((params.attachment.contentBase64.length * 3) / 4);
+    if (estimatedBytes > MAX_GMAIL_SIMPLE_ATTACHMENT_BYTES) {
+      throw new Error(
+        `Attachment "${params.attachment.filename}" exceeds the 3.5 MB browser send limit. Please compress or attach a smaller JD file.`
+      );
+    }
+  }
+
+  const raw = buildRawMimeEmail({
+    toEmail: params.toEmail,
+    subject: params.subject,
+    body: params.body,
+    attachment: params.attachment,
+  });
+
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timeoutId = globalThis.setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, GMAIL_API_TIMEOUT_MS);
+
+  const onCallerAbort = () => {
+    timeoutController.abort();
+  };
+  params.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  try {
+    const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ raw }),
+      signal: timeoutController.signal,
+    });
+
+    if (res.status === 401) {
+      throw new GmailSendAuthError(
+        'Your Google authorization expired (401). Please sign in again to continue sending.'
+      );
+    }
+
+    if (!res.ok) {
+      let errDetail = `Gmail API error (${res.status})`;
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) errDetail = errJson.error.message;
+      } catch {
+        // ignore json parse failure
+      }
+
+      if (
+        res.status === 403 &&
+        /(insufficient|permission|scope|not been used in project|disabled|accessNotConfigured)/i.test(
+          errDetail
+        )
+      ) {
+        throw new GmailSendAuthError(
+          `Gmail permission or API issue (403): ${errDetail}`
+        );
+      }
+
+      throw new Error(errDetail);
+    }
+
+    const payload = (await res.json()) as { id?: string };
+    return { messageId: payload.id || 'sent' };
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        'Gmail send request timed out after 25s. Please check your internet connection and retry.'
+      );
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    params.signal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 const QUALITY_BLOCK_PATTERNS: Array<{ rx: RegExp; reason: string }> = [
