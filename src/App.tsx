@@ -31,7 +31,10 @@ import {
 } from './lib/accessService';
 import { auth } from './lib/firebase';
 import { disconnectGmailSend, syncGmailSessionWithAtsUser } from './lib/gmailSendAuth';
-import { disconnectGoogleContacts } from './lib/googleContactsAuth';
+import {
+  disconnectGoogleContacts,
+  syncContactsSessionWithAtsUser,
+} from './lib/googleContactsAuth';
 import {
   formatRemainingDays,
   validateProfileForm,
@@ -83,6 +86,7 @@ export default function App() {
     const seq = ++resolveSeqRef.current;
 
     void syncGmailSessionWithAtsUser(user?.uid ?? null);
+    void syncContactsSessionWithAtsUser(user?.uid ?? null);
 
     if (!user) {
       wasInWorkspaceRef.current = false;

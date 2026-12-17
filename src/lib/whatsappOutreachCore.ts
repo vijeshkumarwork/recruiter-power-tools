@@ -268,7 +268,11 @@ export function resolveSpintax(
   firstName: string,
   variationSeed = 0
 ): string {
-  let output = template.replace(/\{FirstName\}/gi, firstName || 'there');
+  const cleanName = (firstName || '').trim();
+  const hasRealName =
+    Boolean(cleanName) && !/^(there|candidate|unknown|unnamed)$/i.test(cleanName);
+
+  let output = template.replace(/\{FirstName\}/gi, hasRealName ? cleanName : '');
 
   // Resolve {opt1|opt2|...} blocks deterministically by seed (+ block offset) so preview & variation are crisp
   let blockIdx = 0;
@@ -284,7 +288,10 @@ export function resolveSpintax(
     return choice;
   });
 
-  return output.replace(/[ \t]{2,}/g, ' ').trim();
+  return output
+    .replace(/\s+([,.;!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
 }
 
 export function buildWhatsAppDeepLink(normalizedPhone: string, message: string): string {
@@ -381,6 +388,45 @@ export function checkMessageCompliance(draft: string): ComplianceResult {
     };
   }
 
+  return {
+    approved: true,
+    severity: 'none',
+    violations: [],
+  };
+}
+
+export function checkTemplateParamsCompliance(paramText: string): ComplianceResult {
+  const trimmed = paramText.trim();
+  if (!trimmed) {
+    return { approved: true, severity: 'none', violations: [] };
+  }
+  const severeViolations: string[] = [];
+  const warningViolations: string[] = [];
+
+  for (const rule of SEVERE_ABUSE_OR_HARM_PATTERNS) {
+    if (rule.rx.test(trimmed)) severeViolations.push(rule.reason);
+  }
+  for (const rule of SEVERE_SCAM_OR_PHISHING_PATTERNS) {
+    if (rule.rx.test(trimmed)) severeViolations.push(rule.reason);
+  }
+  for (const rule of QUALITY_SPAM_PATTERNS) {
+    if (rule.rx.test(trimmed)) warningViolations.push(rule.reason);
+  }
+
+  if (severeViolations.length > 0) {
+    return {
+      approved: false,
+      severity: 'severe',
+      violations: [...new Set([...severeViolations, ...warningViolations])],
+    };
+  }
+  if (warningViolations.length > 0) {
+    return {
+      approved: false,
+      severity: 'warning',
+      violations: [...new Set(warningViolations)],
+    };
+  }
   return {
     approved: true,
     severity: 'none',
@@ -494,6 +540,7 @@ export interface MobileContactTagConfig {
   roleName: string;
   roleId: string;
   nameOrder?: ContactTagNameOrder;
+  omitPrefix?: boolean;
 }
 
 export interface FormattedGoogleContactRow {
@@ -512,14 +559,49 @@ export function sanitizeTagSegment(value: string, fallback: string): string {
   return cleaned || fallback;
 }
 
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export function formatTodayContactTag(date: Date = new Date()): string {
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = SHORT_MONTHS[date.getMonth()] || 'Jan';
+  const year = date.getFullYear();
+  return `${day}${month}${year}`;
+}
+
+export function generateUniqueContactTagId(): string {
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `ID-${num}`;
+}
+
 export function formatMobileContactDisplayName(
   candidateName: string,
   config: MobileContactTagConfig
 ): string {
-  const prefix = sanitizeTagSegment(config.prefix, 'Temp');
-  const roleName = sanitizeTagSegment(config.roleName, 'Role');
+  const roleName = sanitizeTagSegment(config.roleName, 'Position');
   const roleId = sanitizeTagSegment(config.roleId, 'REQ');
   const name = sanitizeTagSegment(candidateName, 'Candidate');
+
+  if (config.omitPrefix) {
+    if (config.nameOrder === 'role_first') {
+      return `${roleName} - ${roleId} - ${name}`;
+    }
+    return `${name} - ${roleName} - ${roleId}`;
+  }
+
+  const prefix = sanitizeTagSegment(config.prefix, 'Temp');
   if (config.nameOrder === 'role_first') {
     return `${prefix} - ${roleName} - ${roleId} - ${name}`;
   }
@@ -540,13 +622,29 @@ function splitTaggedNameParts(
 ): { displayName: string; givenName: string; familyName: string } {
   const displayName = formatMobileContactDisplayName(candidateName, config);
   const cleanCandidate = sanitizeTagSegment(candidateName, 'Candidate');
-  const prefix = sanitizeTagSegment(config.prefix, 'Temp');
-  const roleName = sanitizeTagSegment(config.roleName, 'Role');
+  const roleName = sanitizeTagSegment(config.roleName, 'Position');
   const roleId = sanitizeTagSegment(config.roleId, 'REQ');
 
   const tokens = cleanCandidate.split(' ').filter(Boolean);
   const firstToken = tokens[0] || 'Candidate';
   const restTokens = tokens.slice(1).join(' ');
+
+  if (config.omitPrefix) {
+    if (config.nameOrder === 'role_first') {
+      return {
+        displayName,
+        givenName: `${roleName} - ${roleId} - ${firstToken}`,
+        familyName: restTokens,
+      };
+    }
+    return {
+      displayName,
+      givenName: firstToken,
+      familyName: restTokens ? `${restTokens} - ${roleName} - ${roleId}` : `- ${roleName} - ${roleId}`,
+    };
+  }
+
+  const prefix = sanitizeTagSegment(config.prefix, 'Temp');
 
   if (config.nameOrder === 'role_first') {
     return {
@@ -567,8 +665,8 @@ export function buildGoogleContactRows(
   contacts: ReadonlyArray<Pick<ParsedContactCandidate, 'name' | 'normalizedPhone' | 'rawPhone' | 'sources'>>,
   config: MobileContactTagConfig
 ): FormattedGoogleContactRow[] {
-  const prefix = sanitizeTagSegment(config.prefix, 'Temp');
-  const roleName = sanitizeTagSegment(config.roleName, 'Role');
+  const prefix = config.omitPrefix ? '' : sanitizeTagSegment(config.prefix, 'Temp');
+  const roleName = sanitizeTagSegment(config.roleName, 'Position');
   const roleId = sanitizeTagSegment(config.roleId, 'REQ');
 
   const seenPhones = new Set<string>();
@@ -585,7 +683,9 @@ export function buildGoogleContactRows(
     const { displayName, givenName, familyName } = splitTaggedNameParts(contact.name, config);
     const cleanCandidate = sanitizeTagSegment(contact.name, 'Candidate');
     const sourceText = contact.sources?.length ? contact.sources.join(', ') : 'Manual List';
-    const notes = `Role: ${roleName} | Req ID: ${roleId} | Tag: ${prefix} | Candidate: ${cleanCandidate} | Source: ${sourceText}`;
+    const notes = prefix
+      ? `Role: ${roleName} | Req ID: ${roleId} | Tag: ${prefix} | Candidate: ${cleanCandidate} | Source: ${sourceText}`
+      : `Role: ${roleName} | Req ID: ${roleId} | Candidate: ${cleanCandidate} | Source: ${sourceText}`;
 
     rows.push({
       displayName,
@@ -649,8 +749,11 @@ export function generateGoogleContactsVCard(
   config: MobileContactTagConfig
 ): { vcfContent: string; rows: FormattedGoogleContactRow[] } {
   const rows = buildGoogleContactRows(contacts, config);
-  const prefix = sanitizeTagSegment(config.prefix, 'Temp');
+  const prefix = config.omitPrefix ? '' : sanitizeTagSegment(config.prefix, 'Temp');
   const roleId = sanitizeTagSegment(config.roleId, 'REQ');
+  const categories = prefix
+    ? `${escapeVCardText(prefix)},${escapeVCardText(roleId)}`
+    : escapeVCardText(roleId);
 
   const cards = rows.map((row) =>
     [
@@ -660,7 +763,7 @@ export function generateGoogleContactsVCard(
       `N:${escapeVCardText(row.familyName)};${escapeVCardText(row.givenName)};;;`,
       `TEL;TYPE=CELL:${row.phoneValue}`,
       `NOTE:${escapeVCardText(row.notes)}`,
-      `CATEGORIES:${escapeVCardText(prefix)},${escapeVCardText(roleId)}`,
+      `CATEGORIES:${categories}`,
       'END:VCARD',
     ].join('\r\n')
   );
@@ -670,4 +773,241 @@ export function generateGoogleContactsVCard(
     rows,
   };
 }
+
+// ============================================================================
+// OFFICIAL WHATSAPP BUSINESS CLOUD API TYPES & PURE HELPERS
+// ============================================================================
+export type WhatsAppDeliveryMode = 'web' | 'official_api';
+export type WhatsAppOfficialMessageType = 'template' | 'text';
+
+export interface WhatsAppCloudTemplateConfig {
+  templateName: string;
+  languageCode: string;
+  /** Up to 6 body parameter templates; supports {FirstName} and {FullName} tokens */
+  bodyParams: string[];
+}
+
+export interface WhatsAppCloudSendInput {
+  toPhoneDigits: string;
+  candidateName: string;
+  firstName: string;
+  messageType: WhatsAppOfficialMessageType;
+  template?: WhatsAppCloudTemplateConfig;
+  textBody?: string;
+}
+
+export type WhatsAppCloudDispatchStatus =
+  | 'queued'
+  | 'sending'
+  | 'sent'
+  | 'failed'
+  | 'stopped';
+
+export interface WhatsAppCloudDispatchRecord {
+  candidateId: string;
+  name: string;
+  phone: string;
+  status: WhatsAppCloudDispatchStatus;
+  messageId?: string;
+  detail?: string;
+  timestamp: string;
+}
+
+export interface WhatsAppCloudStatusSummary {
+  configured: boolean;
+  relayAuthorized?: boolean;
+  userLinked?: boolean;
+  source?: 'user_linked' | 'owner_env' | 'none';
+  apiVersion: string;
+  phoneNumberIdPreview: string | null;
+  wabaConfigured: boolean;
+  displayPhoneNumber?: string;
+  verifiedName?: string;
+  qualityRating?: string;
+  probeWarning?: string;
+}
+
+export interface WhatsAppCloudTemplateSummary {
+  name: string;
+  language: string;
+  status: string;
+  category?: string;
+  bodyText?: string;
+  placeholderCount: number;
+}
+
+export function validateWhatsAppTemplateName(name: string): {
+  valid: boolean;
+  normalized: string;
+  reason?: string;
+} {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) {
+    return { valid: false, normalized: '', reason: 'Enter your Meta-approved template name.' };
+  }
+  if (!/^[a-z0-9_]{1,512}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      reason: 'Template name may only contain lowercase letters, numbers, and underscores.',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function validateWhatsAppLanguageCode(code: string): {
+  valid: boolean;
+  normalized: string;
+  reason?: string;
+} {
+  const normalized = code.trim();
+  if (!normalized) {
+    return { valid: false, normalized: '', reason: 'Enter a language code (for example en or en_US).' };
+  }
+  if (!/^[a-zA-Z]{2,3}(?:_[a-zA-Z0-9]{2,4})?$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      reason: 'Use a standard Meta language code such as en, en_US, or hi.',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function resolveCandidateTemplateParam(
+  rawValue: string,
+  candidateName: string,
+  firstName: string
+): string {
+  const safeFirst = firstName.trim() || 'there';
+  const safeFull = candidateName.trim() || safeFirst;
+  return rawValue
+    .replace(/\{FirstName\}/gi, safeFirst)
+    .replace(/\{FullName\}/gi, safeFull)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, 1024);
+}
+
+export function buildWhatsAppCloudPayload(input: WhatsAppCloudSendInput):
+  | {
+      ok: true;
+      payload: Record<string, unknown>;
+      resolvedPreviewText: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    } {
+  const phoneCheck = normalizePhoneNumber(input.toPhoneDigits);
+  if (!phoneCheck.valid) {
+    return {
+      ok: false,
+      error: phoneCheck.reason || 'Invalid WhatsApp phone number.',
+    };
+  }
+
+  if (input.messageType === 'template') {
+    const tplName = validateWhatsAppTemplateName(input.template?.templateName || '');
+    if (!tplName.valid) {
+      return { ok: false, error: tplName.reason || 'Invalid template name.' };
+    }
+    const langCode = validateWhatsAppLanguageCode(input.template?.languageCode || 'en');
+    if (!langCode.valid) {
+      return { ok: false, error: langCode.reason || 'Invalid template language code.' };
+    }
+
+    const rawParams = Array.isArray(input.template?.bodyParams)
+      ? input.template.bodyParams.slice(0, 6)
+      : [];
+    const resolvedParams = rawParams
+      .map((val) => resolveCandidateTemplateParam(String(val ?? ''), input.candidateName, input.firstName))
+      .filter((val) => val.length > 0);
+
+    const templateObj: Record<string, unknown> = {
+      name: tplName.normalized,
+      language: { code: langCode.normalized },
+    };
+
+    if (resolvedParams.length > 0) {
+      templateObj.components = [
+        {
+          type: 'body',
+          parameters: resolvedParams.map((text) => ({
+            type: 'text',
+            text,
+          })),
+        },
+      ];
+    }
+
+    const resolvedPreviewText =
+      resolvedParams.length > 0
+        ? `[Template: ${tplName.normalized} (${langCode.normalized})] Params: ${resolvedParams.join(' | ')}`
+        : `[Template: ${tplName.normalized} (${langCode.normalized})]`;
+
+    return {
+      ok: true,
+      payload: {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phoneCheck.normalized,
+        type: 'template',
+        template: templateObj,
+      },
+      resolvedPreviewText,
+    };
+  }
+
+  const trimmedBody = (input.textBody || '').trim();
+  if (!trimmedBody) {
+    return {
+      ok: false,
+      error: 'Session text message body cannot be empty.',
+    };
+  }
+  if (trimmedBody.length > 4096) {
+    return {
+      ok: false,
+      error: 'WhatsApp Cloud API text messages must be 4,096 characters or fewer.',
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: phoneCheck.normalized,
+      type: 'text',
+      text: {
+        preview_url: false,
+        body: trimmedBody,
+      },
+    },
+    resolvedPreviewText: trimmedBody,
+  };
+}
+
+export function generateWhatsAppCloudDispatchCsv(
+  records: ReadonlyArray<WhatsAppCloudDispatchRecord>
+): string {
+  const headers = ['Candidate Name', 'Phone', 'Status', 'Message ID', 'Detail', 'Timestamp'];
+  const lines = [headers.join(',')];
+  for (const r of records) {
+    lines.push(
+      [
+        escapeCsvCell(r.name),
+        escapeCsvCell(`+${r.phone.replace(/^\+/, '')}`),
+        escapeCsvCell(r.status),
+        escapeCsvCell(r.messageId || ''),
+        escapeCsvCell(r.detail || ''),
+        escapeCsvCell(r.timestamp),
+      ].join(',')
+    );
+  }
+  return lines.join('\r\n');
+}
+
 

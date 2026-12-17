@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   AlertCircle,
   BookOpen,
@@ -46,17 +46,33 @@ import {
   clearCachedGmailAccessToken,
   disconnectGmailSend,
   getCachedGmailAccessToken,
+  getCachedGmailAccount,
   initGmailSendAuth,
   mapGmailAuthError,
   signInWithGmailSend,
+  signInWithGmailSendViaFirebase,
   syncGmailSessionWithAtsUser,
+  type GmailSenderAccount,
 } from '../lib/gmailSendAuth';
 import type { ModuleViewProps } from './types';
 
 const STORAGE_TEMPLATES_PREFIX = 'rp_email_outreach_templates_v1';
 const STORAGE_CLIENT_PREFIX = 'rp_email_outreach_client_v3';
+const STORAGE_ACCOUNT_TYPE_PREFIX = 'rp_email_outreach_acct_type_v1';
 const STORAGE_DRAFT_TEXT_PREFIX = 'rp_email_outreach_candidates_v1';
 const STORAGE_SETUP_DONE_PREFIX = 'rp_email_outreach_setup_done_v1';
+
+type SenderAccountType = 'personal' | 'official';
+
+function readStoredAccountType(storageKey: string): SenderAccountType {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw === 'personal' || raw === 'official') return raw;
+  } catch {
+    // Ignore storage error
+  }
+  return 'official';
+}
 
 function readSetupDone(storageKey: string): boolean {
   try {
@@ -146,23 +162,27 @@ function sleepInterruptible(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 const MAIL_CLIENT_OPTIONS: Array<{ id: MailClientMode; label: string }> = [
-  { id: 'gmail_auto', label: 'Gmail (Auto)' },
-  { id: 'smtp_auto', label: 'Outlook / SMTP (Auto)' },
+  { id: 'gmail_auto', label: 'Gmail' },
+  { id: 'smtp_auto', label: 'Outlook' },
 ];
 
 export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
-  // Active ATS login user (strictly separate from the Gmail sender account)
+  // Active ATS login user (strictly separate from the Gmail / Outlook sender account)
   const [atsUid, setAtsUid] = useState<string>(() => auth.currentUser?.uid || 'anon');
   const [atsEmail, setAtsEmail] = useState<string>(() => auth.currentUser?.email || '');
 
   const templatesStorageKey = `${STORAGE_TEMPLATES_PREFIX}_${atsUid}`;
   const clientStorageKey = `${STORAGE_CLIENT_PREFIX}_${atsUid}`;
+  const accountTypeStorageKey = `${STORAGE_ACCOUNT_TYPE_PREFIX}_${atsUid}`;
   const draftStorageKey = `${STORAGE_DRAFT_TEXT_PREFIX}_${atsUid}`;
   const setupDoneStorageKey = `${STORAGE_SETUP_DONE_PREFIX}_${atsUid}`;
 
-  // Header client preference & First-Time Setup + User Manual modal state
+  // Header client preference & Personal/Official sender type
   const [mailClient, setMailClient] = useState<MailClientMode>(() =>
     readStoredMailClient(`${STORAGE_CLIENT_PREFIX}_${auth.currentUser?.uid || 'anon'}`)
+  );
+  const [senderAccountType, setSenderAccountType] = useState<SenderAccountType>(() =>
+    readStoredAccountType(`${STORAGE_ACCOUNT_TYPE_PREFIX}_${auth.currentUser?.uid || 'anon'}`)
   );
   const [firstTimeSetupOpen, setFirstTimeSetupOpen] = useState<boolean>(
     () => !readSetupDone(`${STORAGE_SETUP_DONE_PREFIX}_${auth.currentUser?.uid || 'anon'}`)
@@ -207,12 +227,12 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
   const resumeInputRef = useRef<HTMLInputElement | null>(null);
 
   // Gmail OAuth Auth State (strictly in-memory access token, bound to ATS user UID)
-  const [gmailUser, setGmailUser] = useState<User | null>(null);
+  const [gmailUser, setGmailUser] = useState<GmailSenderAccount | null>(() => getCachedGmailAccount());
   const [gmailToken, setGmailToken] = useState<string | null>(() => getCachedGmailAccessToken());
   const [isConnectingGmail, setIsConnectingGmail] = useState(false);
   const [gmailAuthError, setGmailAuthError] = useState<string | null>(null);
 
-  // Step 3 & Post-Step-3 Dispatch State
+  // Outlook / SMTP Per-User Link & Dispatch State (session token kept strictly in JS memory)
   const [runRecords, setRunRecords] = useState<EmailDispatchRecord[]>([]);
   const [qualityError, setQualityError] = useState<string | null>(null);
   const [smtpNotice, setSmtpNotice] = useState<string | null>(null);
@@ -221,6 +241,20 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
   const [isAutoSending, setIsAutoSending] = useState(false);
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
   const [smtpFromEmail, setSmtpFromEmail] = useState<string>('');
+  const [smtpSessionToken, setSmtpSessionToken] = useState<string | null>(null);
+  const [outlookConnected, setOutlookConnected] = useState(false);
+  const [outlookSource, setOutlookSource] = useState<'user_linked' | 'session_token' | 'owner_env' | 'none'>('none');
+  const [linkedOutlookType, setLinkedOutlookType] = useState<SenderAccountType>('official');
+  const [smtpProvider, setSmtpProvider] = useState<string>('auto');
+  const [outlookEmailInput, setOutlookEmailInput] = useState('');
+  const [outlookPasswordInput, setOutlookPasswordInput] = useState('');
+  const [outlookCustomUsername, setOutlookCustomUsername] = useState('');
+  const [outlookCustomHost, setOutlookCustomHost] = useState('');
+  const [outlookCustomPort, setOutlookCustomPort] = useState('587');
+  const [replyToEmail, setReplyToEmail] = useState('');
+  const [showOutlookAdvanced, setShowOutlookAdvanced] = useState(false);
+  const [isLinkingOutlook, setIsLinkingOutlook] = useState(false);
+  const [outlookLinkError, setOutlookLinkError] = useState<string | null>(null);
 
   const killSwitchRef = useRef(false);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -232,7 +266,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     });
   }, []);
 
-  // Keep ATS user isolation airtight: if ATS login switches to another person, wipe prior Gmail sender & draft state
+  // Keep ATS user isolation airtight: if ATS login switches to another person, wipe prior Gmail/Outlook sender & draft state
   useEffect(() => {
     const unsubscribeAts = onAuthStateChanged(auth, (user) => {
       const nextUid = user?.uid || 'anon';
@@ -243,10 +277,19 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
           void syncGmailSessionWithAtsUser(user?.uid ?? null);
           setGmailUser(null);
           setGmailToken(null);
+          setOutlookConnected(false);
+          setOutlookSource('none');
+          setSmtpFromEmail('');
+          setSmtpSessionToken(null);
+          setOutlookEmailInput('');
+          setOutlookPasswordInput('');
+          setOutlookCustomUsername('');
+          setOutlookLinkError(null);
           setUploadedFileRows([]);
           setRunRecords([]);
           setCustomTemplates(readCustomTemplates(`${STORAGE_TEMPLATES_PREFIX}_${nextUid}`));
           setMailClient(readStoredMailClient(`${STORAGE_CLIENT_PREFIX}_${nextUid}`));
+          setSenderAccountType(readStoredAccountType(`${STORAGE_ACCOUNT_TYPE_PREFIX}_${nextUid}`));
           setFirstTimeSetupOpen(!readSetupDone(`${STORAGE_SETUP_DONE_PREFIX}_${nextUid}`));
           try {
             setRawCandidatesText(
@@ -276,8 +319,8 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
 
   useEffect(() => {
     const unsubscribe = initGmailSendAuth(
-      (user, token) => {
-        setGmailUser(user);
+      (account, token) => {
+        setGmailUser(account);
         setGmailToken(token);
       },
       () => {
@@ -289,6 +332,51 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     return unsubscribe;
   }, [atsUid]);
 
+  const refreshOutlookStatus = useCallback(async () => {
+    if (atsUid === 'anon') {
+      setOutlookConnected(false);
+      setOutlookSource('none');
+      setSmtpFromEmail('');
+      return;
+    }
+    try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      if (!idToken) return;
+      const res = await fetch('/api/email-outreach/smtp-status', {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          ...(smtpSessionToken ? { 'x-smtp-session': smtpSessionToken } : {}),
+        },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        configured?: boolean;
+        source?: 'user_linked' | 'session_token' | 'owner_env' | 'none';
+        fromEmail?: string;
+        accountType?: SenderAccountType;
+      };
+      if (data.configured && data.fromEmail) {
+        setOutlookConnected(true);
+        setOutlookSource(data.source || 'user_linked');
+        setSmtpFromEmail(data.fromEmail);
+        setLinkedOutlookType(data.accountType === 'personal' ? 'personal' : 'official');
+      } else {
+        setOutlookConnected(false);
+        setOutlookSource('none');
+        setSmtpFromEmail('');
+      }
+    } catch {
+      // Ignore transient status fetch failure
+    }
+  }, [atsUid, smtpSessionToken]);
+
+  useEffect(() => {
+    if (mailClient === 'smtp_auto') {
+      void refreshOutlookStatus();
+    }
+  }, [mailClient, refreshOutlookStatus]);
+
   useEffect(() => {
     try {
       localStorage.setItem(clientStorageKey, mailClient);
@@ -296,6 +384,14 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
       // Ignore storage error
     }
   }, [clientStorageKey, mailClient]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(accountTypeStorageKey, senderAccountType);
+    } catch {
+      // Ignore storage error
+    }
+  }, [accountTypeStorageKey, senderAccountType]);
 
   useEffect(() => {
     try {
@@ -536,12 +632,15 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
   }, [invalidDraftEdits, invalidEntries, applyInvalidEmailEdit]);
 
   // Gmail OAuth Connect / Disconnect (bound to active ATS user, separate from ATS portal login)
-  const handleConnectGmail = async (): Promise<string | null> => {
+  const handleConnectGmail = async (viaFirebaseFallback = false): Promise<string | null> => {
     setIsConnectingGmail(true);
     setGmailAuthError(null);
     try {
-      const { user, accessToken } = await signInWithGmailSend(atsUid === 'anon' ? null : atsUid);
-      setGmailUser(user);
+      const uidArg = atsUid === 'anon' ? null : atsUid;
+      const { account, accessToken } = viaFirebaseFallback
+        ? await signInWithGmailSendViaFirebase(uidArg)
+        : await signInWithGmailSend(uidArg);
+      setGmailUser(account);
       setGmailToken(accessToken);
       return accessToken;
     } catch (err) {
@@ -560,6 +659,88 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     setGmailAuthError(null);
   };
 
+  const handleConnectOutlook = async () => {
+    if (isLinkingOutlook || isAutoSending) return;
+    setOutlookLinkError(null);
+    setSmtpNotice(null);
+
+    const email = outlookEmailInput.trim();
+    const password = outlookPasswordInput;
+    if (!email || !email.includes('@')) {
+      setOutlookLinkError('Enter a valid sender email address.');
+      return;
+    }
+    if (!password.trim()) {
+      setOutlookLinkError('Enter your Password or App Password.');
+      return;
+    }
+
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!idToken) {
+      setOutlookLinkError('Sign in to the portal first to link an Outlook / SMTP mailbox.');
+      return;
+    }
+
+    setIsLinkingOutlook(true);
+    try {
+      const res = await fetch('/api/email-outreach/link-smtp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          accountType: senderAccountType,
+          provider: smtpProvider !== 'auto' ? smtpProvider : undefined,
+          email,
+          username: showOutlookAdvanced && outlookCustomUsername.trim() ? outlookCustomUsername.trim() : undefined,
+          password,
+          host: showOutlookAdvanced && outlookCustomHost.trim() ? outlookCustomHost.trim() : undefined,
+          port: showOutlookAdvanced && outlookCustomPort.trim() ? Number(outlookCustomPort.trim()) : undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        fromEmail?: string;
+        accountType?: SenderAccountType;
+        smtpSessionToken?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setOutlookLinkError(data.error || 'Could not verify SMTP login credentials.');
+        return;
+      }
+      setOutlookPasswordInput('');
+      setSmtpSessionToken(data.smtpSessionToken || null);
+      setOutlookConnected(true);
+      setOutlookSource('user_linked');
+      setSmtpFromEmail(data.fromEmail || email);
+      setLinkedOutlookType(data.accountType === 'personal' ? 'personal' : 'official');
+      setShowOutlookAdvanced(false);
+    } catch {
+      setOutlookLinkError('Network error while connecting SMTP mailbox.');
+    } finally {
+      setIsLinkingOutlook(false);
+    }
+  };
+
+  const handleDisconnectOutlook = async () => {
+    if (isAutoSending || isLinkingOutlook) return;
+    setOutlookLinkError(null);
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (idToken) {
+      await fetch('/api/email-outreach/link-smtp', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+      }).catch(() => undefined);
+    }
+    setSmtpSessionToken(null);
+    setOutlookConnected(false);
+    setOutlookSource('none');
+    setSmtpFromEmail('');
+    setOutlookPasswordInput('');
+  };
+
   // Kill Switch: immediately aborts active request & halts batch queue
   const handleTriggerKillSwitch = () => {
     killSwitchRef.current = true;
@@ -571,8 +752,18 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     if (isAutoSending || isCheckingRelay) return;
     setQualityError(null);
     setSmtpNotice(null);
+    setOutlookLinkError(null);
     setKillSwitchNotice(null);
     setGmailAuthError(null);
+
+    if (replyToEmail.trim()) {
+      const replyCheck = repairAndNormalizeEmail(replyToEmail.trim());
+      if (!replyCheck.valid) {
+        setQualityError('Enter a valid Reply-To email address, or clear the Reply-To field.');
+        scrollToDispatchFeedback();
+        return;
+      }
+    }
 
     const targetsCount =
       runRecords.length > 0
@@ -604,22 +795,43 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
     if (mailClient === 'smtp_auto') {
       setIsCheckingRelay(true);
       try {
-        const statusRes = await fetch('/api/email-outreach/smtp-status', {
-          signal: AbortSignal.timeout(10_000),
-        });
-        const statusData = (await statusRes.json()) as { configured?: boolean; fromEmail?: string };
-        if (!statusData.configured) {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+        if (!idToken) {
           setSmtpNotice(
-            'Backend SMTP relay is not configured in this workspace (SMTP_HOST, SMTP_USER, SMTP_PASS). Switch to Gmail (Auto) above to send automatically via your Gmail account.'
+            'Sign in to your portal account first to connect Outlook / SMTP, or switch to Gmail above.'
           );
           scrollToDispatchFeedback();
           return;
         }
-        setSmtpFromEmail(statusData.fromEmail || 'SMTP Relay');
+        const statusRes = await fetch('/api/email-outreach/smtp-status', {
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            ...(smtpSessionToken ? { 'x-smtp-session': smtpSessionToken } : {}),
+          },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const statusData = (await statusRes.json()) as {
+          configured?: boolean;
+          source?: 'user_linked' | 'session_token' | 'owner_env' | 'none';
+          fromEmail?: string;
+          accountType?: SenderAccountType;
+        };
+        if (!statusData.configured) {
+          setOutlookConnected(false);
+          setOutlookSource('none');
+          setOutlookLinkError(
+            'Connect your Outlook or company SMTP account above first, or switch to Gmail.'
+          );
+          return;
+        }
+        setOutlookConnected(true);
+        setOutlookSource(statusData.source || 'user_linked');
+        setLinkedOutlookType(statusData.accountType === 'personal' ? 'personal' : 'official');
+        setSmtpFromEmail(statusData.fromEmail || 'SMTP');
         setConfirmModalOpen(true);
       } catch {
         setSmtpNotice(
-          'Could not reach backend SMTP status endpoint. Switch to Gmail (Auto) above to send directly.'
+          'Could not verify SMTP connection. Please reconnect your mailbox or switch to Gmail.'
         );
         scrollToDispatchFeedback();
       } finally {
@@ -699,6 +911,10 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
       const controller = new AbortController();
       activeAbortRef.current = controller;
 
+      const cleanReplyTo = replyToEmail.trim()
+        ? repairAndNormalizeEmail(replyToEmail.trim()).normalizedEmail || undefined
+        : undefined;
+
       try {
         if (mailClient === 'gmail_auto') {
           const res = await sendSingleEmailViaGmailApi({
@@ -706,6 +922,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             toEmail: working[i].candidate.email,
             subject: subjRendered,
             body: bodyRendered,
+            replyTo: cleanReplyTo,
             attachment: attachmentPayload,
             signal: controller.signal,
           });
@@ -727,13 +944,19 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
         } else {
           const timeoutId = window.setTimeout(() => controller.abort(), 25_000);
           try {
+            const idToken = await auth.currentUser?.getIdToken().catch(() => null);
             const res = await fetch('/api/email-outreach/send-one', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                ...(smtpSessionToken ? { 'x-smtp-session': smtpSessionToken } : {}),
+              },
               body: JSON.stringify({
                 to: working[i].candidate.email,
                 subject: subjRendered,
                 body: bodyRendered,
+                replyTo: cleanReplyTo,
                 attachment: attachmentPayload,
               }),
               signal: controller.signal,
@@ -940,7 +1163,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
         <header className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-              Official Email Outreach
+              Email Outreach
             </h1>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
               <span className="inline-flex items-center gap-1 font-medium text-slate-600">
@@ -966,7 +1189,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 }}
                 className="font-medium text-[#2859c5] hover:underline"
               >
-                Outlook / SMTP Guide
+                Outlook Setup Guide
               </a>
               <span aria-hidden="true" className="text-slate-300">·</span>
               <a
@@ -1394,15 +1617,46 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
           )}
         </section>
 
-        {/* STEP 3 · SEND ALL AUTOMATICALLY (CLEAN ACTION CARD + KILL SWITCH) */}
+        {/* STEP 3 · CONNECT MAILBOX & SEND (CLEAN ACTION CARD + KILL SWITCH) */}
         <section className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-7 space-y-5">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-semibold tabular-nums shrink-0">
-              3
-            </span>
-            <h2 className="text-base font-semibold text-slate-900">
-              Send All (Individual To:)
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-semibold tabular-nums shrink-0">
+                3
+              </span>
+              <h2 className="text-base font-semibold text-slate-900">
+                Send (Individual To:)
+              </h2>
+            </div>
+
+            {/* Personal / Official Account Type Toggle */}
+            <div
+              role="group"
+              aria-label="Account type"
+              className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5"
+            >
+              {(['personal', 'official'] as const).map((acctType) => {
+                const active = senderAccountType === acctType;
+                return (
+                  <button
+                    key={acctType}
+                    type="button"
+                    disabled={isAutoSending || isLinkingOutlook}
+                    onClick={() => {
+                      setSenderAccountType(acctType);
+                      setOutlookLinkError(null);
+                    }}
+                    className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    {acctType === 'personal' ? 'Personal' : 'Official'}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {mailClient === 'gmail_auto' && (
@@ -1410,7 +1664,11 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
               {!gmailToken ? (
                 <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3">
                   <p className="text-xs sm:text-sm text-slate-600">
-                    Connect the official Gmail or Google Workspace account you want to send from (separate from your ATS login{atsEmail ? ` ${atsEmail}` : ''}).
+                    Connect your{' '}
+                    <strong className="font-semibold text-slate-800">
+                      {senderAccountType === 'personal' ? 'Personal Gmail' : 'Official Google Workspace Gmail'}
+                    </strong>{' '}
+                    to send from (kept separate from ATS login{atsEmail ? ` ${atsEmail}` : ''}).
                   </p>
                   <button
                     type="button"
@@ -1430,15 +1688,13 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                   <span>
-                    Sending from Gmail:{' '}
+                    Sending from {senderAccountType === 'personal' ? 'Personal' : 'Official'} Gmail:{' '}
                     <strong className="font-semibold text-slate-800">
                       {gmailUser?.email || 'Connected Account'}
                     </strong>
                     {atsEmail && gmailUser?.email && gmailUser.email.toLowerCase() !== atsEmail.toLowerCase()
                       ? ` · ATS login (${atsEmail}) kept separate`
-                      : atsEmail
-                        ? ' · Switch below if you prefer your official work email'
-                        : ''}
+                      : ''}
                   </span>
                   <button
                     type="button"
@@ -1462,7 +1718,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                     >
                       <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                       <span>
-                        Sending All {sentCount}/{runRecords.length}…
+                        Sending {sentCount}/{runRecords.length}…
                       </span>
                     </button>
 
@@ -1494,75 +1750,257 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                     <Send className="w-4 h-4" aria-hidden="true" />
                     <span>
                       {hasResumableStopped
-                        ? `Resume Send All (${pendingAutoTargetCount} Remaining)`
+                        ? `Resume Send (${pendingAutoTargetCount} Remaining)`
                         : pendingAutoTargetCount > 0
-                          ? `Send All (${pendingAutoTargetCount} ${pendingAutoTargetCount === 1 ? 'Candidate' : 'Candidates'})`
-                          : 'Send All'}
+                          ? `Send (${pendingAutoTargetCount})`
+                          : 'Send'}
                     </span>
                   </button>
                 )}
               </div>
 
               {gmailAuthError && (
-                <p className="text-xs font-medium text-rose-700">{gmailAuthError}</p>
+                <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-rose-700">
+                  <span>{gmailAuthError}</span>
+                  <button
+                    type="button"
+                    disabled={isConnectingGmail || isAutoSending}
+                    onClick={() => void handleConnectGmail(true)}
+                    className="underline font-semibold text-slate-800 hover:text-slate-950 cursor-pointer"
+                  >
+                    Retry via Firebase Popup
+                  </button>
+                </div>
               )}
             </div>
           )}
 
           {mailClient === 'smtp_auto' && (
-            <div className="flex flex-wrap items-center gap-3">
-              {isAutoSending ? (
-                <>
-                  <button
-                    type="button"
-                    disabled
-                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 opacity-85 py-3 px-5 text-sm font-semibold text-white whitespace-nowrap"
-                  >
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Sending All {sentCount}/{runRecords.length} via SMTP…</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleTriggerKillSwitch}
-                    className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors shadow-xs"
-                  >
-                    <OctagonX className="w-4 h-4" aria-hidden="true" />
-                    <span>Kill Switch · Stop Now</span>
-                  </button>
-                </>
-              ) : isAutoRunCompleted ? (
-                <button
-                  type="button"
-                  onClick={handleResetBatch}
-                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                  <span>All {sentCount} Sent · Start New Batch</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isCheckingRelay}
-                  onClick={() => void handleRequestAutomatedSend()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  {isCheckingRelay ? (
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Send className="w-4 h-4" aria-hidden="true" />
-                  )}
+            <div className="space-y-4">
+              {outlookConnected && smtpFromEmail ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                   <span>
-                    {isCheckingRelay
-                      ? 'Checking SMTP…'
-                      : hasResumableStopped
-                        ? `Resume Send All (${pendingAutoTargetCount} Remaining)`
-                        : pendingAutoTargetCount > 0
-                          ? `Send All via SMTP (${pendingAutoTargetCount})`
-                          : 'Send All via SMTP'}
+                    Verified &amp; sending from {linkedOutlookType === 'personal' ? 'Personal' : 'Official'} mailbox:{' '}
+                    <strong className="font-semibold text-slate-800">{smtpFromEmail}</strong>
+                    {outlookSource === 'owner_env' ? ' · Workspace Relay' : ''}
                   </span>
-                </button>
+                  {outlookSource !== 'owner_env' && (
+                    <button
+                      type="button"
+                      disabled={isAutoSending || isLinkingOutlook}
+                      onClick={() => void handleDisconnectOutlook()}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer disabled:opacity-40"
+                    >
+                      <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Switch Mailbox</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs sm:text-sm text-slate-700">
+                      Connect your{' '}
+                      <strong className="font-semibold text-slate-900">
+                        {senderAccountType === 'personal'
+                          ? 'Personal Outlook / Gmail / Yahoo'
+                          : 'Official Outlook 365 / Company SMTP'}
+                      </strong>{' '}
+                      account.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowOutlookAdvanced((v) => !v)}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      {showOutlookAdvanced ? 'Hide Server / Options' : 'Server / Port'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="email"
+                      value={outlookEmailInput}
+                      onChange={(e) => setOutlookEmailInput(e.target.value)}
+                      placeholder={
+                        senderAccountType === 'personal'
+                          ? 'you@outlook.com'
+                          : 'talent@yourcompany.com'
+                      }
+                      aria-label="Sender email address"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={outlookPasswordInput}
+                      onChange={(e) => setOutlookPasswordInput(e.target.value)}
+                      placeholder="Password or App Password"
+                      aria-label="SMTP password or app password"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+                    />
+                  </div>
+
+                  {showOutlookAdvanced && (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <select
+                          value={smtpProvider}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSmtpProvider(val);
+                            if (val === 'outlook_personal') {
+                              setOutlookCustomHost('smtp-mail.outlook.com');
+                              setOutlookCustomPort('587');
+                            } else if (val === 'outlook_official') {
+                              setOutlookCustomHost('smtp.office365.com');
+                              setOutlookCustomPort('587');
+                            } else if (val === 'gmail_smtp') {
+                              setOutlookCustomHost('smtp.gmail.com');
+                              setOutlookCustomPort('465');
+                            } else if (val === 'zoho') {
+                              setOutlookCustomHost('smtp.zoho.com');
+                              setOutlookCustomPort('465');
+                            } else if (val === 'yahoo') {
+                              setOutlookCustomHost('smtp.mail.yahoo.com');
+                              setOutlookCustomPort('465');
+                            } else if (val === 'godaddy') {
+                              setOutlookCustomHost('smtpout.secureserver.net');
+                              setOutlookCustomPort('465');
+                            } else if (val === 'hostinger') {
+                              setOutlookCustomHost('smtp.hostinger.com');
+                              setOutlookCustomPort('465');
+                            }
+                          }}
+                          aria-label="SMTP provider preset"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-400 focus:outline-none"
+                        >
+                          <option value="auto">Auto-detect Provider</option>
+                          <option value="outlook_official">Outlook / Microsoft 365</option>
+                          <option value="outlook_personal">Outlook Personal</option>
+                          <option value="gmail_smtp">Gmail (App Password)</option>
+                          <option value="zoho">Zoho Mail</option>
+                          <option value="godaddy">GoDaddy Workspace</option>
+                          <option value="hostinger">Hostinger Email</option>
+                          <option value="yahoo">Yahoo Mail</option>
+                          <option value="custom">Custom SMTP Server</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={outlookCustomHost}
+                          onChange={(e) => setOutlookCustomHost(e.target.value)}
+                          placeholder={
+                            senderAccountType === 'personal'
+                              ? 'smtp-mail.outlook.com'
+                              : 'smtp.office365.com'
+                          }
+                          aria-label="Custom SMTP host"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+                        />
+                        <input
+                          type="number"
+                          value={outlookCustomPort}
+                          onChange={(e) => setOutlookCustomPort(e.target.value)}
+                          placeholder="587"
+                          aria-label="SMTP port"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={outlookCustomUsername}
+                          onChange={(e) => setOutlookCustomUsername(e.target.value)}
+                          placeholder="SMTP Login Username (optional if same as email)"
+                          aria-label="SMTP login username"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+                        />
+                        <input
+                          type="email"
+                          value={replyToEmail}
+                          onChange={(e) => setReplyToEmail(e.target.value)}
+                          placeholder="Reply-To Email (optional)"
+                          aria-label="Reply-To email"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      Login verified live &amp; encrypted in memory. Use an App Password if MFA is enabled.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isLinkingOutlook || isAutoSending}
+                      onClick={() => void handleConnectOutlook()}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-xs transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {isLinkingOutlook && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{isLinkingOutlook ? 'Verifying…' : 'Connect & Verify'}</span>
+                    </button>
+                  </div>
+                </div>
               )}
+
+              {outlookLinkError && (
+                <p className="text-xs font-medium text-rose-700">{outlookLinkError}</p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                {isAutoSending ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex items-center gap-2 rounded-xl bg-slate-900 opacity-85 py-3 px-5 text-sm font-semibold text-white whitespace-nowrap"
+                    >
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Sending {sentCount}/{runRecords.length}…</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleTriggerKillSwitch}
+                      className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors shadow-xs"
+                    >
+                      <OctagonX className="w-4 h-4" aria-hidden="true" />
+                      <span>Kill Switch · Stop Now</span>
+                    </button>
+                  </>
+                ) : isAutoRunCompleted ? (
+                  <button
+                    type="button"
+                    onClick={handleResetBatch}
+                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                    <span>All {sentCount} Sent · Start New Batch</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isCheckingRelay || isLinkingOutlook}
+                    onClick={() => void handleRequestAutomatedSend()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 py-3 px-5 text-sm font-semibold text-white cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    {isCheckingRelay ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Send className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isCheckingRelay
+                        ? 'Checking Outlook…'
+                        : hasResumableStopped
+                          ? `Resume Send (${pendingAutoTargetCount} Remaining)`
+                          : pendingAutoTargetCount > 0
+                            ? `Send (${pendingAutoTargetCount})`
+                            : 'Send'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </section>
@@ -1589,7 +2027,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
           >
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <p className="font-semibold">Outlook / Company SMTP Relay Not Configured</p>
+              <p className="font-semibold">Outlook Connection Required</p>
               <p className="mt-0.5 text-amber-800">{smtpNotice}</p>
               <a
                 href="#user-manual-outlook"
@@ -1599,7 +2037,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 }}
                 className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-amber-900 underline hover:text-amber-700"
               >
-                <span>Open Outlook / Company SMTP Setup Manual</span>
+                <span>Open Outlook Setup Manual</span>
               </a>
             </div>
           </div>
@@ -1732,16 +2170,16 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
         >
           <div className="bg-white rounded-2xl border border-slate-200 shadow-lg max-w-md w-full p-6 space-y-4">
             <h3 id="confirm-email-batch-title" className="text-base font-semibold text-slate-900">
-              Send All {pendingAutoTargetCount}{' '}
-              {pendingAutoTargetCount === 1 ? 'Email' : 'Emails'} Automatically?
+              Send {pendingAutoTargetCount}{' '}
+              {pendingAutoTargetCount === 1 ? 'Email' : 'Emails'}?
             </h3>
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-1.5 text-xs text-slate-700">
               <p>
                 <span className="font-semibold text-slate-900">Sender:</span>{' '}
                 {mailClient === 'gmail_auto'
-                  ? `Gmail (${gmailUser?.email || 'Connected Google Account'})`
-                  : `SMTP Relay (${smtpFromEmail})`}
+                  ? `${senderAccountType === 'personal' ? 'Personal' : 'Official'} Gmail (${gmailUser?.email || 'Connected Account'})`
+                  : `${linkedOutlookType === 'personal' ? 'Personal' : 'Official'} Outlook (${smtpFromEmail})`}
               </p>
               <p>
                 <span className="font-semibold text-slate-900">Delivery:</span>{' '}
@@ -1777,7 +2215,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 onClick={() => void handleConfirmAutomatedSend()}
                 className="rounded-xl bg-slate-900 hover:bg-slate-800 px-4 py-2 text-sm font-semibold text-white cursor-pointer"
               >
-                Send All Now
+                Send Now
               </button>
             </div>
           </div>
@@ -1796,10 +2234,10 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 id="first-time-setup-title" className="text-base font-semibold text-slate-900">
-                  First-Time Setup: How Will You Send Emails?
+                  First-Time Setup: Connect Your Email
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Choose your official sending option below. You can keep both open and switch anytime.
+                  Choose Gmail or Outlook (Personal or Official). You can switch anytime.
                 </p>
               </div>
               <button
@@ -1817,10 +2255,10 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold text-slate-900">
-                      1. Official Gmail / Google Workspace (Zero IT Setup)
+                      1. Gmail — Personal or Official Workspace
                     </p>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Connect your official Gmail once via Google Sign-In (separate from ATS login) and Send All automatically.
+                      Connect your Personal Gmail or Official Google Workspace email via Google Sign-In and Send directly.
                     </p>
                   </div>
                   <button
@@ -1847,10 +2285,10 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold text-slate-900">
-                      2. Official Outlook / Microsoft 365 / Company SMTP
+                      2. Outlook — Personal or Official Microsoft 365
                     </p>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Send All automatically through your company&apos;s Outlook 365 or corporate SMTP relay configured by IT.
+                      Connect your Personal Outlook or Official company Microsoft 365 email in Step 3 and click Send.
                     </p>
                   </div>
                   <button
@@ -1869,7 +2307,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                   }}
                   className="inline-block text-xs font-medium text-[#2859c5] hover:underline"
                 >
-                  Read Outlook / SMTP Setup Manual →
+                  Read Outlook Setup Manual →
                 </a>
               </div>
 
@@ -1879,7 +2317,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                     3. I Use Both (Keep Both Open)
                   </p>
                   <p className="mt-0.5 text-xs text-slate-600">
-                    Switch freely between Gmail (Auto) and Outlook / SMTP (Auto) anytime in the header.
+                    Switch freely between Gmail and Outlook (Personal or Official) anytime in the header.
                   </p>
                 </div>
                 <button
@@ -1895,7 +2333,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
         </div>
       )}
 
-      {/* USER MANUAL MODAL (GMAIL AUTO & OUTLOOK / COMPANY SMTP) */}
+      {/* USER MANUAL MODAL (GMAIL & OUTLOOK PERSONAL / OFFICIAL) */}
       {manualModalTab && (
         <div
           role="dialog"
@@ -1908,7 +2346,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
               <div className="flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-slate-700" aria-hidden="true" />
                 <h3 id="email-user-manual-title" className="text-base font-semibold text-slate-900">
-                  Official Email Outreach — User Manual
+                  Email Outreach — User Manual
                 </h3>
               </div>
               <button
@@ -1931,7 +2369,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                     : 'bg-slate-100 text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Gmail / Workspace (Auto)
+                Gmail (Personal / Official)
               </button>
               <button
                 type="button"
@@ -1942,7 +2380,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                     : 'bg-slate-100 text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Outlook / Company SMTP (Auto)
+                Outlook (Personal / Official)
               </button>
             </div>
 
@@ -1951,38 +2389,32 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 <>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs leading-relaxed">
                     <p className="font-semibold text-slate-900">
-                      Zero IT Setup — Connect Your Official Gmail &amp; Send All Automatically
+                      Connect Personal or Official Gmail &amp; Send
                     </p>
                     <ol className="list-decimal pl-4 space-y-1.5">
                       <li>
                         <strong>Separate from ATS Login:</strong> Your ATS login (e.g.{' '}
                         <span className="font-mono">{atsEmail || 'your-login@gmail.com'}</span>) is
                         only for accessing this portal. You can connect a completely different
-                        official Gmail or Google Workspace address to send candidate emails.
+                        Personal or Official Google Workspace Gmail address for candidate outreach.
                       </li>
                       <li>
-                        <strong>One-Time Sign-In:</strong> Select <strong>Gmail (Auto)</strong> in
-                        the top-right switcher and click <strong>Sign in with Google</strong> in
-                        Step 3 (or click <strong>Send All</strong> directly). Choose your official
-                        sender account and allow <em>Send email on your behalf</em>.
+                        <strong>One-Time Sign-In:</strong> Select <strong>Gmail</strong> in the
+                        top-right switcher, choose <strong>Personal</strong> or{' '}
+                        <strong>Official</strong>, and click <strong>Sign in with Google</strong>{' '}
+                        in Step 3. Allow <em>Send email on your behalf</em>.
                       </li>
                       <li>
                         <strong>Switch Sender Anytime:</strong> Click{' '}
                         <strong>Switch Sender Email</strong> in Step 3 whenever you want to send
-                        from another Gmail account. Logging out or switching ATS users clears the
-                        sender session automatically so nobody else shares your token.
+                        from another Gmail account. Logging out clears your token automatically.
                       </li>
                       <li>
-                        <strong>Blast 30+ Emails + Kill Switch:</strong> Paste or upload candidates,
-                        optionally attach a JD (up to 3.5 MB), click <strong>Send All</strong>, and
-                        confirm once. Every candidate gets an individual <code>To:</code> email (never
-                        BCC). Hit <strong>Kill Switch · Stop Now</strong> anytime to halt unsent
-                        emails immediately.
-                      </li>
-                      <li>
-                        <strong>OAuth Testing Note:</strong> While the Google OAuth app is in
-                        Testing mode, add any separate official Gmail sender addresses under{' '}
-                        <em>Google Cloud Console → Audience → Test users</em>.
+                        <strong>Individual Delivery + Kill Switch:</strong> Paste or upload
+                        candidates, optionally attach a JD (up to 3.5 MB), and click{' '}
+                        <strong>Send</strong>. Every candidate gets an individual <code>To:</code>{' '}
+                        email (never BCC). Hit <strong>Kill Switch · Stop Now</strong> anytime to
+                        halt remaining emails immediately.
                       </li>
                     </ol>
                   </div>
@@ -2005,7 +2437,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                       }}
                       className="rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
                     >
-                      Switch to Gmail (Auto)
+                      Switch to Gmail
                     </button>
                   </div>
                 </>
@@ -2013,39 +2445,31 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                 <>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs leading-relaxed">
                     <p className="font-semibold text-slate-900">
-                      Company Config — Official Outlook 365 / Corporate SMTP Auto Blast
+                      Connect Personal or Official Outlook &amp; Send
                     </p>
                     <ol className="list-decimal pl-4 space-y-1.5">
                       <li>
-                        <strong>One-Time Server Config (IT / Admin):</strong> Configure these
-                        environment variables on the server for Microsoft 365 / Outlook or your
-                        company mail server:
-                        <div className="mt-1.5 rounded-lg border border-slate-200 bg-white p-2.5 font-mono text-[11px] text-slate-800 space-y-0.5">
-                          <div>SMTP_HOST=&quot;smtp.office365.com&quot;</div>
-                          <div>SMTP_PORT=&quot;587&quot;</div>
-                          <div>SMTP_USER=&quot;talent@yourcompany.com&quot;</div>
-                          <div>SMTP_PASS=&quot;your-app-or-mailbox-password&quot;</div>
-                          <div>SMTP_FROM=&quot;talent@yourcompany.com&quot;</div>
-                        </div>
+                        <strong>Choose Personal or Official:</strong> Select <strong>Outlook</strong>{' '}
+                        in the top-right switcher, then pick <strong>Personal</strong> (
+                        <code>smtp-mail.outlook.com</code>) or <strong>Official</strong> (
+                        <code>smtp.office365.com</code> / Microsoft 365) in Step 3.
                       </li>
                       <li>
-                        <strong>Microsoft 365 Admin Setting:</strong> In{' '}
-                        <em>Microsoft 365 Admin Center → Users → Mail → Manage email apps</em>,
-                        enable <strong>Authenticated SMTP</strong> for the sending mailbox (use an
-                        App Password if MFA is turned on).
+                        <strong>Connect Mailbox:</strong> Enter your Outlook email and Password (or
+                        App Password if MFA / two-step verification is turned on) and click{' '}
+                        <strong>Connect Outlook</strong>.
                       </li>
                       <li>
-                        <strong>Send All Automatically:</strong> Select{' '}
-                        <strong>Outlook / SMTP (Auto)</strong> in the top-right switcher, add 30+
-                        candidates, attach your JD, and click <strong>Send All via SMTP</strong>.
-                        Every email is delivered individually in <code>To:</code> with live progress
-                        and <strong>Kill Switch · Stop Now</strong>.
+                        <strong>Microsoft 365 Official Accounts:</strong> If your company uses MFA
+                        or blocks SMTP Auth by default, enable <em>Authenticated SMTP</em> in{' '}
+                        <em>Microsoft 365 Admin Center → Users → Mail → Manage email apps</em> or
+                        create an App Password.
                       </li>
                       <li>
-                        <strong>Why Browser Outlook Tabs Require Clicks:</strong> Without SMTP or
-                        OAuth connected, web browsers block websites from clicking Send or attaching
-                        files inside external <code>outlook.office.com</code> tabs. Company SMTP
-                        enables 100% hands-free sending.
+                        <strong>Send Individually:</strong> Add candidates, optionally attach a JD,
+                        and click <strong>Send</strong>. Every candidate gets an individual{' '}
+                        <code>To:</code> email with live dispatch status and{' '}
+                        <strong>Kill Switch · Stop Now</strong>.
                       </li>
                     </ol>
                   </div>
@@ -2068,7 +2492,7 @@ export function OfficialEmailOutreachModule(_props: Partial<ModuleViewProps>) {
                       }}
                       className="rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
                     >
-                      Switch to Outlook / SMTP (Auto)
+                      Switch to Outlook
                     </button>
                   </div>
                 </>

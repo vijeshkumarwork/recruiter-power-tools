@@ -24,15 +24,31 @@ import {
   type TriageBatchResponse,
 } from './server/cvMatcherBrain.ts';
 import {
+  fetchWhatsAppCloudTemplates,
+  getUserLinkedWhatsAppConfig,
+  getWhatsAppCloudStatus,
+  isAuthorizedForOwnerServerRelays,
+  linkUserWhatsAppCredentials,
   MAX_OUTREACH_UPLOAD_FILES,
   parseOutreachFiles,
+  resolveWhatsAppCloudConfigForUid,
   runComplianceCheckWithOptionalOllama,
+  sendWhatsAppCloudMessage,
+  unlinkUserWhatsAppCredentials,
+  verifyFirebaseBearerToken,
+  verifyOwnerOrAuthorizedRelay,
 } from './server/whatsappOutreachBrain.ts';
 import {
   getSmtpRelayStatus,
+  getUserLinkedSmtpConfig,
   MAX_EMAIL_UPLOAD_FILES,
+  openSmtpSessionToken,
   parseEmailSourceFiles,
+  resolveSmtpConfigForUid,
   sendSingleEmailViaSmtp,
+  unlinkUserSmtpCredentials,
+  verifyAndLinkUserSmtpCredentials,
+  type SmtpProviderId,
 } from './server/emailOutreachBrain.ts';
 import {
   repairAndNormalizeEmail,
@@ -48,6 +64,12 @@ const isDev = process.argv.includes('--dev') || process.env.NODE_ENV === 'develo
 const isProduction = !isDev;
 
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 const jsonSmall = express.json({ limit: '64kb' });
 const jsonLarge = express.json({ limit: '10mb' });
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -486,6 +508,228 @@ app.post('/api/whatsapp-outreach/compliance-check', async (req: Request, res: Re
   }
 });
 
+app.get('/api/whatsapp-outreach/cloud-status', async (req: Request, res: Response) => {
+  const probeMeta = req.query?.probe === '1';
+  if (!probeMeta) {
+    res.json({
+      configured: false,
+      userLinked: false,
+      source: 'none',
+      apiVersion: 'v21.0',
+      phoneNumberIdPreview: null,
+      wabaConfigured: false,
+      relayAuthorized: false,
+    });
+    return;
+  }
+
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+  const idToken = (req.headers.authorization || '').slice('Bearer '.length).trim();
+
+  const userLinkedCfg = getUserLinkedWhatsAppConfig(authResult.uid);
+  if (userLinkedCfg?.configured) {
+    const status = await getWhatsAppCloudStatus(true, fetch, userLinkedCfg);
+    res.json({ ...status, relayAuthorized: true, userLinked: true, source: 'user_linked' });
+    return;
+  }
+
+  const relayAuthorized = await isAuthorizedForOwnerServerRelays({
+    uid: authResult.uid,
+    email: authResult.email,
+    idToken,
+  });
+
+  if (!relayAuthorized) {
+    res.json({
+      configured: false,
+      userLinked: false,
+      source: 'none',
+      relayAuthorized: false,
+      apiVersion: 'v21.0',
+      phoneNumberIdPreview: null,
+      wabaConfigured: false,
+    });
+    return;
+  }
+
+  const status = await getWhatsAppCloudStatus(true);
+  res.json({
+    ...status,
+    relayAuthorized: true,
+    userLinked: false,
+    source: status.configured ? 'owner_env' : 'none',
+  });
+});
+
+app.post('/api/whatsapp-outreach/link-credentials', async (req: Request, res: Response) => {
+  const clientIp = req.ip || 'unknown';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Too many verification attempts. Please wait a minute and try again.',
+    });
+    return;
+  }
+
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+
+  const phoneNumberId =
+    typeof req.body?.phoneNumberId === 'string' ? req.body.phoneNumberId.slice(0, 64) : '';
+  const wabaId = typeof req.body?.wabaId === 'string' ? req.body.wabaId.slice(0, 64) : '';
+  const accessToken =
+    typeof req.body?.accessToken === 'string' ? req.body.accessToken.slice(0, 2048) : '';
+  const appSecret =
+    typeof req.body?.appSecret === 'string' ? req.body.appSecret.slice(0, 256) : '';
+
+  const linked = await linkUserWhatsAppCredentials(authResult.uid, {
+    phoneNumberId,
+    wabaId,
+    accessToken,
+    appSecret,
+  });
+
+  if (!linked.ok) {
+    res.status(linked.status).json({ error: linked.error });
+    return;
+  }
+
+  res.json({ ok: true, status: linked.status });
+});
+
+app.delete('/api/whatsapp-outreach/link-credentials', async (req: Request, res: Response) => {
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+
+  unlinkUserWhatsAppCredentials(authResult.uid);
+  res.json({ ok: true });
+});
+
+app.get('/api/whatsapp-outreach/cloud-templates', async (req: Request, res: Response) => {
+  const clientIp = req.ip || 'unknown';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Too many requests from this device. Please wait a minute and try again.',
+    });
+    return;
+  }
+
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+  const idToken = (req.headers.authorization || '').slice('Bearer '.length).trim();
+
+  const resolved = await resolveWhatsAppCloudConfigForUid({
+    uid: authResult.uid,
+    email: authResult.email,
+    idToken,
+  });
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+
+  const result = await fetchWhatsAppCloudTemplates(fetch, resolved.config);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ templates: result.templates });
+});
+
+app.post('/api/whatsapp-outreach/cloud-send-one', async (req: Request, res: Response) => {
+  const clientIp = req.ip || 'unknown';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Rate limit exceeded for Official WhatsApp API sends. Please wait a moment and try again.',
+    });
+    return;
+  }
+
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+  const idToken = (req.headers.authorization || '').slice('Bearer '.length).trim();
+
+  const resolved = await resolveWhatsAppCloudConfigForUid({
+    uid: authResult.uid,
+    email: authResult.email,
+    idToken,
+  });
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+
+  const toPhoneDigits = typeof req.body?.toPhoneDigits === 'string' ? req.body.toPhoneDigits : '';
+  const candidateName = typeof req.body?.candidateName === 'string' ? req.body.candidateName.slice(0, 120) : '';
+  const firstName = typeof req.body?.firstName === 'string' ? req.body.firstName.slice(0, 80) : '';
+  const messageType = req.body?.messageType === 'text' ? 'text' : req.body?.messageType === 'template' ? 'template' : null;
+
+  if (!messageType) {
+    res.status(400).json({ error: 'Invalid messageType. Expected "template" or "text".' });
+    return;
+  }
+
+  const template =
+    messageType === 'template' && req.body?.template && typeof req.body.template === 'object'
+      ? {
+          templateName:
+            typeof req.body.template.templateName === 'string'
+              ? req.body.template.templateName.slice(0, 512)
+              : '',
+          languageCode:
+            typeof req.body.template.languageCode === 'string'
+              ? req.body.template.languageCode.slice(0, 16)
+              : 'en',
+          bodyParams: Array.isArray(req.body.template.bodyParams)
+            ? req.body.template.bodyParams
+                .slice(0, 6)
+                .map((p: unknown) => (typeof p === 'string' ? p.slice(0, 1024) : ''))
+            : [],
+        }
+      : undefined;
+
+  const textBody = typeof req.body?.textBody === 'string' ? req.body.textBody.slice(0, 4096) : undefined;
+
+  const result = await sendWhatsAppCloudMessage(
+    {
+      toPhoneDigits,
+      candidateName,
+      firstName,
+      messageType,
+      template,
+      textBody,
+    },
+    fetch,
+    resolved.config
+  );
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    messageId: result.messageId,
+    toPhone: result.toPhone,
+  });
+});
+
 app.post('/api/email-outreach/parse-files', (req: Request, res: Response) => {
   outreachUpload.array('files', MAX_EMAIL_UPLOAD_FILES)(
     req,
@@ -527,8 +771,121 @@ app.post('/api/email-outreach/parse-files', (req: Request, res: Response) => {
   );
 });
 
-app.get('/api/email-outreach/smtp-status', (_req: Request, res: Response) => {
-  res.json(getSmtpRelayStatus());
+app.get('/api/email-outreach/smtp-status', async (req: Request, res: Response) => {
+  const rawAuth = req.headers.authorization;
+  if (!rawAuth) {
+    res.json({ configured: false, relayAuthorized: false, source: 'none' });
+    return;
+  }
+
+  const authResult = await verifyFirebaseBearerToken(rawAuth);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+
+  const idToken = rawAuth.slice('Bearer '.length).trim();
+  const relayAuthorized = await isAuthorizedForOwnerServerRelays({
+    uid: authResult.uid,
+    email: authResult.email,
+    idToken,
+  });
+  const linked = getUserLinkedSmtpConfig(authResult.uid);
+  const ownerSmtp = getSmtpRelayStatus();
+
+  if (linked.linked) {
+    res.json({
+      configured: true,
+      relayAuthorized,
+      source: 'user_linked',
+      fromEmail: linked.fromEmail,
+      accountType: linked.accountType,
+      provider: linked.provider,
+      host: linked.host,
+      port: linked.port,
+    });
+    return;
+  }
+
+  const rawSessionToken =
+    typeof req.headers['x-smtp-session'] === 'string' ? req.headers['x-smtp-session'] : undefined;
+  const fromToken = rawSessionToken ? openSmtpSessionToken(authResult.uid, rawSessionToken) : null;
+  if (fromToken) {
+    res.json({
+      configured: true,
+      relayAuthorized,
+      source: 'session_token',
+      fromEmail: fromToken.fromEmail,
+      accountType: fromToken.accountType,
+      provider: fromToken.provider,
+      host: fromToken.host,
+      port: fromToken.port,
+    });
+    return;
+  }
+
+  res.json({
+    configured: relayAuthorized ? ownerSmtp.configured : false,
+    relayAuthorized,
+    source: relayAuthorized && ownerSmtp.configured ? 'owner_env' : 'none',
+    fromEmail: relayAuthorized ? ownerSmtp.fromEmail : undefined,
+    accountType: 'official',
+    provider: 'custom',
+  });
+});
+
+app.post('/api/email-outreach/link-smtp', async (req: Request, res: Response) => {
+  const clientIp = req.ip || 'unknown';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    return;
+  }
+
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+
+  const linked = await verifyAndLinkUserSmtpCredentials({
+    uid: authResult.uid,
+    accountType: req.body?.accountType === 'personal' ? 'personal' : 'official',
+    provider:
+      typeof req.body?.provider === 'string'
+        ? (req.body.provider as SmtpProviderId)
+        : undefined,
+    email: typeof req.body?.email === 'string' ? req.body.email : '',
+    username: typeof req.body?.username === 'string' ? req.body.username : undefined,
+    password: typeof req.body?.password === 'string' ? req.body.password : '',
+    host: typeof req.body?.host === 'string' ? req.body.host : undefined,
+    port: req.body?.port !== undefined ? Number(req.body.port) : undefined,
+  });
+
+  if (!linked.ok) {
+    res.status(linked.status).json({ error: linked.error });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    fromEmail: linked.fromEmail,
+    host: linked.host,
+    port: linked.port,
+    accountType: linked.accountType,
+    provider: linked.provider,
+    smtpSessionToken: linked.smtpSessionToken,
+  });
+});
+
+app.delete('/api/email-outreach/link-smtp', async (req: Request, res: Response) => {
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+
+  unlinkUserSmtpCredentials(authResult.uid);
+  res.json({ ok: true });
 });
 
 app.post('/api/email-outreach/send-one', async (req: Request, res: Response) => {
@@ -540,14 +897,52 @@ app.post('/api/email-outreach/send-one', async (req: Request, res: Response) => 
     return;
   }
 
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+
+  const idToken = req.headers.authorization!.slice('Bearer '.length).trim();
+  const relayAuthorized = await isAuthorizedForOwnerServerRelays(
+    { uid: authResult.uid, email: authResult.email, idToken }
+  );
+  const smtpSessionToken =
+    typeof req.headers['x-smtp-session'] === 'string'
+      ? req.headers['x-smtp-session']
+      : typeof req.body?.smtpSessionToken === 'string'
+        ? req.body.smtpSessionToken
+        : undefined;
+  const smtpConfig = resolveSmtpConfigForUid(authResult.uid, relayAuthorized, smtpSessionToken);
+
+  if (!smtpConfig.configured) {
+    res.status(relayAuthorized ? 503 : 403).json({
+      error: relayAuthorized
+        ? 'No Outlook / SMTP mailbox connected yet. Link your mailbox or configure server SMTP.'
+        : 'Connect your email mailbox first (or switch to Gmail). Owner server SMTP relay is protected.',
+    });
+    return;
+  }
+
   const rawTo = typeof req.body?.to === 'string' ? req.body.to : '';
   const subject = typeof req.body?.subject === 'string' ? req.body.subject : '';
   const body = typeof req.body?.body === 'string' ? req.body.body : '';
+  const rawReplyTo = typeof req.body?.replyTo === 'string' ? req.body.replyTo.trim() : '';
   const emailCheck = repairAndNormalizeEmail(rawTo);
 
   if (!emailCheck.valid) {
     res.status(400).json({ error: 'Invalid recipient email address.' });
     return;
+  }
+
+  let validatedReplyTo: string | undefined;
+  if (rawReplyTo) {
+    const replyCheck = repairAndNormalizeEmail(rawReplyTo);
+    if (!replyCheck.valid) {
+      res.status(400).json({ error: 'Invalid Reply-To email address.' });
+      return;
+    }
+    validatedReplyTo = replyCheck.normalizedEmail;
   }
 
   const quality = validateEmailLaunchQuality({
@@ -578,7 +973,9 @@ app.post('/api/email-outreach/send-one', async (req: Request, res: Response) => 
     to: emailCheck.normalizedEmail,
     subject,
     body,
+    replyTo: validatedReplyTo,
     attachment,
+    smtpConfig,
   });
 
   if (!result.ok) {

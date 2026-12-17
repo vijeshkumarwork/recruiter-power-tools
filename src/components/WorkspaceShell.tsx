@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { Lock, LogOut, PanelLeftClose, PanelLeftOpen, Users } from 'lucide-react';
+import { BookOpen, Lock, LogOut, PanelLeftClose, PanelLeftOpen, Users } from 'lucide-react';
 import type { PortalSettings } from '../lib/accessService';
 import { safeWhatsAppGroupUrl } from '../lib/validation';
 import { AdminAccessModule } from '../modules/AdminAccessModule';
@@ -8,6 +8,7 @@ import { getModuleById, MODULES_REGISTRY } from '../modules/registry';
 import type { ModuleId } from '../modules/types';
 import { BrandLogo } from './BrandLogo';
 import { WhatsAppGlyph } from './WhatsAppJoinButton';
+import { WorkspaceUserManualModal } from './WorkspaceUserManualModal';
 
 type ActiveView = ModuleId | 'admin-access';
 
@@ -47,6 +48,7 @@ export function WorkspaceShell({
   const [activeView, setActiveView] = useState<ActiveView>('home');
   const [desktopToolsOpen, setDesktopToolsOpen] = useState(true);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
 
   useEffect(() => {
     if (!isAdmin && activeView === 'admin-access') {
@@ -159,6 +161,18 @@ export function WorkspaceShell({
           <span className="truncate">WhatsApp group</span>
         </a>
       )}
+      <button
+        type="button"
+        tabIndex={interactive ? 0 : -1}
+        onClick={() => {
+          if (closeMobileFirst) setMobileToolsOpen(false);
+          setManualOpen(true);
+        }}
+        className="w-full rounded-full px-3.5 py-2.5 flex items-center gap-2.5 text-[13px] font-medium text-[#2859c5] hover:bg-[#e4ecf8] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40"
+      >
+        <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span>User Manual &amp; Guide</span>
+      </button>
       <button
         type="button"
         tabIndex={interactive ? 0 : -1}
@@ -349,6 +363,12 @@ export function WorkspaceShell({
           )}
         </main>
       </div>
+
+      <WorkspaceUserManualModal
+        open={manualOpen}
+        isAdmin={isAdmin}
+        onClose={() => setManualOpen(false)}
+      />
     </div>
   );
 }

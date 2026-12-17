@@ -6,14 +6,20 @@ import {
   DAILY_CAP_HARD_MAX,
   formatMobileContactDisplayName,
   formatPhoneForGoogleContacts,
+  formatTodayContactTag,
+  generateUniqueContactTagId,
   mergeAndDeduplicateContacts,
   parseContactsFromRawText,
 } from '../src/lib/whatsappOutreachCore.ts';
 import {
+  deleteGoogleContacts,
   GOOGLE_CONTACTS_SCOPE,
   GoogleContactsAuthError,
+  listGoogleContacts,
   normalizeMatchPhoneKeys,
   pushContactsToGoogle,
+  renameGoogleContacts,
+  splitDisplayNameIntoParts,
   toGooglePersonPayload,
   type GoogleContactsSyncProgress,
 } from '../src/lib/googleContactsSync.ts';
@@ -224,4 +230,156 @@ test('Google People API sync throws GoogleContactsAuthError on 401 or missing ac
       }),
     GoogleContactsAuthError
   );
+});
+
+test('XXX - XXX - XXX (Name - Position Title - ID) format with omitPrefix=true', () => {
+  const display = formatMobileContactDisplayName('Karthik Menon', {
+    prefix: 'Temp',
+    roleName: 'AI ML Engineer',
+    roleId: 'REQ-1042',
+    omitPrefix: true,
+  });
+  assert.equal(display, 'Karthik Menon - AI ML Engineer - REQ-1042');
+
+  const roleFirstDisplay = formatMobileContactDisplayName('Karthik Menon', {
+    prefix: 'Temp',
+    roleName: 'AI ML Engineer',
+    roleId: 'REQ-1042',
+    nameOrder: 'role_first',
+    omitPrefix: true,
+  });
+  assert.equal(roleFirstDisplay, 'AI ML Engineer - REQ-1042 - Karthik Menon');
+
+  const rows = buildGoogleContactRows(
+    [
+      {
+        name: 'Karthik Menon',
+        rawPhone: '9876543210',
+        normalizedPhone: '919876543210',
+        sources: ['Manual List'],
+      },
+    ],
+    {
+      prefix: '',
+      roleName: 'AI ML Engineer',
+      roleId: 'REQ-1042',
+      omitPrefix: true,
+    }
+  );
+  assert.equal(rows[0].displayName, 'Karthik Menon - AI ML Engineer - REQ-1042');
+  assert.equal(rows[0].givenName, 'Karthik');
+  assert.equal(rows[0].familyName, 'Menon - AI ML Engineer - REQ-1042');
+  assert.equal(rows[0].notes.includes('Tag:'), false);
+  assert.ok(rows[0].notes.includes('Req ID: REQ-1042'));
+});
+
+test('Google Contacts organizer helpers filter, rename, and batch delete with 401 handling', async () => {
+  assert.deepEqual(splitDisplayNameIntoParts('Karthik Menon - AI ML Engineer - REQ-1042'), {
+    givenName: 'Karthik',
+    familyName: 'Menon - AI ML Engineer - REQ-1042',
+  });
+
+  let patchPayload: unknown = null;
+  let deletePayload: unknown = null;
+
+  const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+
+    if (url.includes('/people/me/connections')) {
+      return new Response(
+        JSON.stringify({
+          connections: [
+            {
+              resourceName: 'people/c1',
+              etag: '%e1',
+              names: [{ displayName: 'Karthik Menon - AI ML Engineer - REQ-1042' }],
+              phoneNumbers: [{ value: '+919876543210' }],
+              biographies: [{ value: 'Req ID: REQ-1042' }],
+            },
+            {
+              resourceName: 'people/c2',
+              etag: '%e2',
+              names: [{ displayName: 'Other Contact' }],
+              phoneNumbers: [{ value: '+919900000000' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('people/c1:updateContact')) {
+      patchPayload = JSON.parse(String(init?.body || '{}'));
+      return new Response(JSON.stringify({ resourceName: 'people/c1' }), { status: 200 });
+    }
+
+    if (url.endsWith('/people:batchDeleteContacts')) {
+      deletePayload = JSON.parse(String(init?.body || '{}'));
+      return new Response('{}', { status: 200 });
+    }
+
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const filtered = await listGoogleContacts({
+    accessToken: 'valid-token',
+    query: 'REQ-1042',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].resourceName, 'people/c1');
+
+  const renameRes = await renameGoogleContacts({
+    accessToken: 'valid-token',
+    updates: [
+      {
+        resourceName: 'people/c1',
+        etag: '%e1',
+        newDisplayName: 'Karthik Menon - AI ML Engineer - REQ-1042-Closed',
+      },
+    ],
+    fetchImpl: mockFetch,
+  });
+  assert.equal(renameRes.updated, 1);
+  assert.deepEqual(patchPayload, {
+    resourceName: 'people/c1',
+    etag: '%e1',
+    names: [{ givenName: 'Karthik', familyName: 'Menon - AI ML Engineer - REQ-1042-Closed' }],
+  });
+
+  const delRes = await deleteGoogleContacts({
+    accessToken: 'valid-token',
+    resourceNames: ['people/c1'],
+    fetchImpl: mockFetch,
+  });
+  assert.equal(delRes.deleted, 1);
+  assert.deepEqual(deletePayload, { resourceNames: ['people/c1'] });
+
+  const unauthorizedFetch = (async () =>
+    new Response(JSON.stringify({ error: { message: 'Token expired' } }), { status: 401 })) as typeof fetch;
+
+  await assert.rejects(
+    () => listGoogleContacts({ accessToken: 'expired', fetchImpl: unauthorizedFetch }),
+    GoogleContactsAuthError
+  );
+  await assert.rejects(
+    () => deleteGoogleContacts({ accessToken: 'expired', resourceNames: ['people/c1'], fetchImpl: unauthorizedFetch }),
+    GoogleContactsAuthError
+  );
+});
+
+test('Date tag and Unique ID generators produce clean WhatsApp-searchable tags', () => {
+  assert.equal(formatTodayContactTag(new Date(2026, 11, 16)), '16Dec2026');
+  assert.equal(formatTodayContactTag(new Date(2026, 0, 5)), '05Jan2026');
+
+  const uniqueId = generateUniqueContactTagId();
+  assert.match(uniqueId, /^ID-\d{4}$/);
+
+  const display = formatMobileContactDisplayName('Karthik Menon', {
+    prefix: '',
+    roleName: 'AI ML Engineer',
+    roleId: formatTodayContactTag(new Date(2026, 11, 16)),
+    omitPrefix: true,
+  });
+  assert.equal(display, 'Karthik Menon - AI ML Engineer - 16Dec2026');
 });

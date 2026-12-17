@@ -79,7 +79,13 @@ export function chunkArray<T>(items: ReadonlyArray<T>, size: number): T[][] {
 interface PeopleConnectionItem {
   resourceName?: string;
   etag?: string;
+  names?: Array<{
+    displayName?: string;
+    givenName?: string;
+    familyName?: string;
+  }>;
   phoneNumbers?: Array<{ value?: string }>;
+  biographies?: Array<{ value?: string }>;
 }
 
 interface PeopleConnectionsResponse {
@@ -400,4 +406,273 @@ export async function pushContactsToGoogle(params: {
   }
 
   return state;
+}
+
+// ============================================================================
+// GOOGLE CONTACTS ORGANIZER (SEARCH / RENAME / DELETE VIA PEOPLE API)
+// ============================================================================
+export const PEOPLE_BATCH_DELETE_CHUNK_SIZE = 250;
+const PEOPLE_RESOURCE_NAME_REGEX = /^people\/[a-zA-Z0-9_.-]+$/;
+
+export interface GoogleContactListItem {
+  resourceName: string;
+  etag?: string;
+  displayName: string;
+  givenName: string;
+  familyName: string;
+  phoneValue: string;
+  notes: string;
+}
+
+export interface GoogleContactsRenameUpdate {
+  resourceName: string;
+  etag?: string;
+  newDisplayName: string;
+}
+
+export interface GoogleContactsRenameResult {
+  total: number;
+  updated: number;
+  failed: number;
+  errors: Array<{ resourceName: string; error: string }>;
+}
+
+export interface GoogleContactsDeleteResult {
+  total: number;
+  deleted: number;
+  failed: number;
+  error?: string;
+}
+
+export function isValidPeopleResourceName(resourceName: string): boolean {
+  return PEOPLE_RESOURCE_NAME_REGEX.test(resourceName);
+}
+
+export function splitDisplayNameIntoParts(displayName: string): {
+  givenName: string;
+  familyName: string;
+} {
+  const clean = displayName.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) {
+    return { givenName: 'Contact', familyName: '' };
+  }
+  const spaceIdx = clean.indexOf(' ');
+  if (spaceIdx === -1) {
+    return { givenName: clean, familyName: '' };
+  }
+  return {
+    givenName: clean.slice(0, spaceIdx),
+    familyName: clean.slice(spaceIdx + 1).trim(),
+  };
+}
+
+export async function listGoogleContacts(params: {
+  accessToken: string;
+  query?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<GoogleContactListItem[]> {
+  const { accessToken, query = '', fetchImpl = fetch } = params;
+  if (!accessToken.trim()) {
+    throw new GoogleContactsAuthError('Missing Google Contacts access token. Sign in with Google first.');
+  }
+
+  const items: GoogleContactListItem[] = [];
+  let pageToken = '';
+  let pageCount = 0;
+
+  while (pageCount < 10) {
+    const url = new URL(`${PEOPLE_API_BASE}/people/me/connections`);
+    url.searchParams.set('personFields', 'names,phoneNumbers,biographies');
+    url.searchParams.set('pageSize', '1000');
+    if (pageToken) {
+      url.searchParams.set('pageToken', pageToken);
+    }
+
+    const res = await fetchImpl(url.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      const msg = await parseErrorMessage(
+        res,
+        'Google Contacts authorization expired or insufficient permissions'
+      );
+      throw new GoogleContactsAuthError(msg, res.status);
+    }
+
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Failed to fetch Google Contacts'));
+    }
+
+    const body = (await res.json()) as PeopleConnectionsResponse;
+    for (const person of body.connections || []) {
+      if (!person.resourceName || !isValidPeopleResourceName(person.resourceName)) continue;
+
+      const primaryName = person.names?.[0];
+      const givenName = (primaryName?.givenName || '').trim();
+      const familyName = (primaryName?.familyName || '').trim();
+      const displayName =
+        (primaryName?.displayName || '').trim() ||
+        [givenName, familyName].filter(Boolean).join(' ').trim() ||
+        'Unnamed Contact';
+      const phoneValue = (person.phoneNumbers?.[0]?.value || '').trim();
+      const notes = (person.biographies?.[0]?.value || '').trim();
+
+      items.push({
+        resourceName: person.resourceName,
+        etag: person.etag,
+        displayName,
+        givenName,
+        familyName,
+        phoneValue,
+        notes,
+      });
+    }
+
+    if (!body.nextPageToken) break;
+    pageToken = body.nextPageToken;
+    pageCount += 1;
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  if (!normalizedQuery) return items;
+
+  return items.filter(
+    (item) =>
+      item.displayName.toLowerCase().includes(normalizedQuery) ||
+      item.phoneValue.toLowerCase().includes(normalizedQuery) ||
+      item.notes.toLowerCase().includes(normalizedQuery)
+  );
+}
+
+export async function renameGoogleContacts(params: {
+  updates: ReadonlyArray<GoogleContactsRenameUpdate>;
+  accessToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<GoogleContactsRenameResult> {
+  const { updates, accessToken, fetchImpl = fetch } = params;
+  if (!accessToken.trim()) {
+    throw new GoogleContactsAuthError('Missing Google Contacts access token. Sign in with Google first.');
+  }
+
+  const result: GoogleContactsRenameResult = {
+    total: updates.length,
+    updated: 0,
+    failed: 0,
+    errors: [],
+  };
+
+  const validUpdates = updates.filter((u) => {
+    if (!isValidPeopleResourceName(u.resourceName)) {
+      result.failed += 1;
+      result.errors.push({ resourceName: u.resourceName, error: 'Invalid Google contact identifier.' });
+      return false;
+    }
+    if (!u.newDisplayName.trim()) {
+      result.failed += 1;
+      result.errors.push({ resourceName: u.resourceName, error: 'Contact name cannot be empty.' });
+      return false;
+    }
+    return true;
+  });
+
+  const chunks = chunkArray(validUpdates, 5);
+  for (const chunk of chunks) {
+    await Promise.all(
+      chunk.map(async (item) => {
+        const { givenName, familyName } = splitDisplayNameIntoParts(item.newDisplayName);
+        const nameObj = familyName ? { givenName, familyName } : { givenName };
+        const updateUrl = new URL(`${PEOPLE_API_BASE}/${item.resourceName}:updateContact`);
+        updateUrl.searchParams.set('updatePersonFields', 'names');
+
+        const res = await fetchImpl(updateUrl.toString(), {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            resourceName: item.resourceName,
+            ...(item.etag ? { etag: item.etag } : {}),
+            names: [nameObj],
+          }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          const msg = await parseErrorMessage(
+            res,
+            'Google Contacts session expired or lacks Contacts write permission'
+          );
+          throw new GoogleContactsAuthError(msg, res.status);
+        }
+
+        if (!res.ok) {
+          const errMsg = await parseErrorMessage(res, 'Contact rename failed');
+          result.failed += 1;
+          result.errors.push({ resourceName: item.resourceName, error: errMsg });
+          return;
+        }
+
+        result.updated += 1;
+      })
+    );
+  }
+
+  return result;
+}
+
+export async function deleteGoogleContacts(params: {
+  resourceNames: ReadonlyArray<string>;
+  accessToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<GoogleContactsDeleteResult> {
+  const { resourceNames, accessToken, fetchImpl = fetch } = params;
+  if (!accessToken.trim()) {
+    throw new GoogleContactsAuthError('Missing Google Contacts access token. Sign in with Google first.');
+  }
+
+  const validResourceNames = resourceNames.filter((rn) => isValidPeopleResourceName(rn));
+  const result: GoogleContactsDeleteResult = {
+    total: resourceNames.length,
+    deleted: 0,
+    failed: resourceNames.length - validResourceNames.length,
+  };
+
+  if (validResourceNames.length === 0) {
+    return result;
+  }
+
+  const chunks = chunkArray(validResourceNames, PEOPLE_BATCH_DELETE_CHUNK_SIZE);
+  for (const chunk of chunks) {
+    const res = await fetchImpl(`${PEOPLE_API_BASE}/people:batchDeleteContacts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ resourceNames: chunk }),
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      const msg = await parseErrorMessage(
+        res,
+        'Google Contacts session expired or lacks Contacts delete permission'
+      );
+      throw new GoogleContactsAuthError(msg, res.status);
+    }
+
+    if (!res.ok) {
+      const errMsg = await parseErrorMessage(res, 'Batch contact deletion failed');
+      result.failed += chunk.length;
+      result.error = errMsg;
+      continue;
+    }
+
+    result.deleted += chunk.length;
+  }
+
+  return result;
 }

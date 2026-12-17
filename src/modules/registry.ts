@@ -73,7 +73,7 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
   {
     id: 'email-outreach',
     order: 8,
-    title: 'Official Email Outreach',
+    title: 'Email Outreach',
     status: 'active',
     accentTone: 'bg-sky-50 text-[#2859c5]',
     component: OfficialEmailOutreachModule,

@@ -4,6 +4,7 @@ import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
 import {
   BATCH_CAP,
+  buildWhatsAppCloudPayload,
   buildWhatsAppDeepLink,
   canStartPacedSend,
   checkMessageCompliance,
@@ -16,6 +17,7 @@ import {
   formatPhoneForGoogleContacts,
   generateGoogleContactsCsv,
   generateGoogleContactsVCard,
+  generateWhatsAppCloudDispatchCsv,
   getRandomPerSendCooldownSec,
   GOOGLE_CONTACTS_CSV_HEADERS,
   isQuietHours,
@@ -26,8 +28,18 @@ import {
   resolveSpintax,
 } from '../src/lib/whatsappOutreachCore.ts';
 import {
+  computeMetaAppSecretProof,
+  fetchWhatsAppCloudTemplates,
+  getUserLinkedWhatsAppConfig,
+  getWhatsAppCloudStatus,
+  hasUserLinkedWhatsAppCredentials,
+  isAuthorizedForOwnerServerRelays,
+  linkUserWhatsAppCredentials,
   parseOutreachFiles,
+  resolveWhatsAppCloudConfigForUid,
   runComplianceCheckWithOptionalOllama,
+  sendWhatsAppCloudMessage,
+  unlinkUserWhatsAppCredentials,
 } from '../server/whatsappOutreachBrain.ts';
 
 test('Phone normalization defaults 10-digit Indian numbers to 91XXXXXXXXXX and flags invalid numbers', () => {
@@ -122,6 +134,11 @@ test('Spintax resolution and official wa.me link generation', () => {
 
   assert.equal(v0, 'Hi Aarav, hope you are well about a LLM role.');
   assert.equal(v1, 'Hi Aarav, quick note about a GenAI role.');
+
+  const noName = resolveSpintax(template, '', 0);
+  const genericName = resolveSpintax(template, 'there', 0);
+  assert.equal(noName, 'Hi, hope you are well about a LLM role.');
+  assert.equal(genericName, 'Hi, hope you are well about a LLM role.');
 
   const link = buildWhatsAppDeepLink('919876543210', v0);
   assert.ok(link.startsWith('https://wa.me/919876543210?text='));
@@ -396,3 +413,369 @@ test('Google Contacts CSV and vCard export handle 100+ batches synchronously wit
   assert.ok(vcfResult.vcfContent.includes('CATEGORIES:Temp,REQ-1042'));
   assert.equal(vcfResult.vcfContent.includes('wa.me'), false);
 });
+
+test('Official WhatsApp Cloud API payload builder supports Approved Templates and 24h Session Text', () => {
+  // 1. Approved Meta template with {FirstName} and {FullName} parameter substitution
+  const tplBuilt = buildWhatsAppCloudPayload({
+    toPhoneDigits: '9876543210',
+    candidateName: 'Aarav Sharma',
+    firstName: 'Aarav',
+    messageType: 'template',
+    template: {
+      templateName: 'Recruiter_Job_Alert',
+      languageCode: 'en_US',
+      bodyParams: ['{FirstName}', 'Staff Backend Engineer ({FullName})'],
+    },
+  });
+
+  assert.equal(tplBuilt.ok, true);
+  if (tplBuilt.ok) {
+    assert.equal(tplBuilt.payload.messaging_product, 'whatsapp');
+    assert.equal(tplBuilt.payload.to, '919876543210');
+    assert.equal(tplBuilt.payload.type, 'template');
+    const tplObj = tplBuilt.payload.template as {
+      name: string;
+      language: { code: string };
+      components: Array<{ type: string; parameters: Array<{ type: string; text: string }> }>;
+    };
+    assert.equal(tplObj.name, 'recruiter_job_alert');
+    assert.equal(tplObj.language.code, 'en_US');
+    assert.equal(tplObj.components[0].parameters[0].text, 'Aarav');
+    assert.equal(tplObj.components[0].parameters[1].text, 'Staff Backend Engineer (Aarav Sharma)');
+  }
+
+  // 2. Invalid template name blocked
+  const badTpl = buildWhatsAppCloudPayload({
+    toPhoneDigits: '9876543210',
+    candidateName: 'Aarav',
+    firstName: 'Aarav',
+    messageType: 'template',
+    template: {
+      templateName: 'Invalid Template Name!',
+      languageCode: 'en',
+      bodyParams: [],
+    },
+  });
+  assert.equal(badTpl.ok, false);
+
+  // 3. 24h Session text payload
+  const txtBuilt = buildWhatsAppCloudPayload({
+    toPhoneDigits: '+91 91234-56789',
+    candidateName: 'Meera Nair',
+    firstName: 'Meera',
+    messageType: 'text',
+    textBody: 'Hi Meera, following up on our call earlier today.',
+  });
+  assert.equal(txtBuilt.ok, true);
+  if (txtBuilt.ok) {
+    assert.equal(txtBuilt.payload.to, '919123456789');
+    assert.equal(txtBuilt.payload.type, 'text');
+  }
+
+  // 4. CSV report formatting
+  const csv = generateWhatsAppCloudDispatchCsv([
+    {
+      candidateId: '919876543210',
+      name: 'Aarav Sharma',
+      phone: '919876543210',
+      status: 'sent',
+      messageId: 'wamid.HBgMOTE5ODc2NTQzMjEw',
+      detail: 'Accepted by Meta Cloud API',
+      timestamp: '2026-12-15T10:00:00.000Z',
+    },
+  ]);
+  assert.ok(csv.includes('Candidate Name,Phone,Status,Message ID,Detail,Timestamp'));
+  assert.ok(csv.includes('+919876543210,sent,wamid.HBgMOTE5ODc2NTQzMjEw'));
+});
+
+test('Official WhatsApp Cloud API server status, templates, compliance block, and dispatch handling', async () => {
+  const prevToken = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN;
+  const prevPhoneId = process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID;
+  const prevWabaId = process.env.WHATSAPP_CLOUD_WABA_ID;
+
+  try {
+    // 1. Unconfigured status
+    delete process.env.WHATSAPP_CLOUD_ACCESS_TOKEN;
+    delete process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID;
+    delete process.env.WHATSAPP_CLOUD_WABA_ID;
+    const unconfigured = await getWhatsAppCloudStatus(false);
+    assert.equal(unconfigured.configured, false);
+    assert.equal(unconfigured.phoneNumberIdPreview, null);
+
+    // 2. Configured status with mocked Graph API probe (ensuring token is never returned)
+    process.env.WHATSAPP_CLOUD_ACCESS_TOKEN = 'secret_meta_token_value';
+    process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID = '123456789012345';
+    process.env.WHATSAPP_CLOUD_WABA_ID = '987654321098765';
+
+    const status = await getWhatsAppCloudStatus(true, (async (url: string | URL | Request, init?: RequestInit) => {
+      assert.ok(String(url).startsWith('https://graph.facebook.com/v21.0/123456789012345'));
+      const headers = init?.headers as Record<string, string>;
+      assert.equal(headers.Authorization, 'Bearer secret_meta_token_value');
+      return new Response(
+        JSON.stringify({
+          display_phone_number: '+91 99000 11223',
+          verified_name: 'Recruiter Powertools Desk',
+          quality_rating: 'GREEN',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch);
+
+    assert.equal(status.configured, true);
+    assert.equal(status.phoneNumberIdPreview, '••••2345');
+    assert.equal(status.verifiedName, 'Recruiter Powertools Desk');
+    assert.equal(JSON.stringify(status).includes('secret_meta_token_value'), false);
+
+    // 3. Compliance block prevents calling Graph API when unsafe text is sent
+    let graphCalled = false;
+    const blockedSend = await sendWhatsAppCloudMessage(
+      {
+        toPhoneDigits: '9876543210',
+        candidateName: 'Aarav',
+        firstName: 'Aarav',
+        messageType: 'text',
+        textBody: 'Send your OTP and bank account number right now to pay a registration fee.',
+      },
+      (async () => {
+        graphCalled = true;
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch
+    );
+    assert.equal(blockedSend.ok, false);
+    assert.equal(graphCalled, false);
+
+    // 4. Successful send via mocked Graph API
+    const okSend = await sendWhatsAppCloudMessage(
+      {
+        toPhoneDigits: '9876543210',
+        candidateName: 'Aarav Sharma',
+        firstName: 'Aarav',
+        messageType: 'template',
+        template: {
+          templateName: 'recruiter_intro',
+          languageCode: 'en',
+          bodyParams: ['{FirstName}'],
+        },
+      },
+      (async (url: string | URL | Request, init?: RequestInit) => {
+        assert.equal(String(url), 'https://graph.facebook.com/v21.0/123456789012345/messages');
+        const body = JSON.parse(String(init?.body || '{}')) as { to?: string; template?: { name?: string } };
+        assert.equal(body.to, '919876543210');
+        assert.equal(body.template?.name, 'recruiter_intro');
+        return new Response(
+          JSON.stringify({ messages: [{ id: 'wamid.test12345' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch
+    );
+    assert.equal(okSend.ok, true);
+    if (okSend.ok) {
+      assert.equal(okSend.messageId, 'wamid.test12345');
+      assert.equal(okSend.toPhone, '919876543210');
+    }
+
+    // 5. Meta error code mapping (131030 test allowlist error)
+    const allowlistErr = await sendWhatsAppCloudMessage(
+      {
+        toPhoneDigits: '9876543210',
+        candidateName: 'Aarav',
+        firstName: 'Aarav',
+        messageType: 'template',
+        template: { templateName: 'hello_world', languageCode: 'en_US', bodyParams: [] },
+      },
+      (async () =>
+        new Response(
+          JSON.stringify({ error: { code: 131030, message: 'Recipient phone number not in allowed list' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch
+    );
+    assert.equal(allowlistErr.ok, false);
+    if (!allowlistErr.ok) {
+      assert.ok(allowlistErr.error.includes('131030'));
+    }
+
+    // 6. Template listing
+    const tplRes = await fetchWhatsAppCloudTemplates((async (url: string | URL | Request) => {
+      assert.ok(String(url).includes('/987654321098765/message_templates'));
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              name: 'candidate_intro',
+              language: 'en',
+              status: 'APPROVED',
+              category: 'UTILITY',
+              components: [{ type: 'BODY', text: 'Hi {{1}}, are you open to a {{2}} role?' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch);
+    assert.equal(tplRes.ok, true);
+    if (tplRes.ok) {
+      assert.equal(tplRes.templates.length, 1);
+      assert.equal(tplRes.templates[0].name, 'candidate_intro');
+      assert.equal(tplRes.templates[0].placeholderCount, 2);
+    }
+  } finally {
+    if (prevToken === undefined) delete process.env.WHATSAPP_CLOUD_ACCESS_TOKEN;
+    else process.env.WHATSAPP_CLOUD_ACCESS_TOKEN = prevToken;
+    if (prevPhoneId === undefined) delete process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID;
+    else process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID = prevPhoneId;
+    if (prevWabaId === undefined) delete process.env.WHATSAPP_CLOUD_WABA_ID;
+    else process.env.WHATSAPP_CLOUD_WABA_ID = prevWabaId;
+  }
+});
+
+test('Owner server relay authorization protects owner SMTP and WhatsApp Cloud API from external users', async () => {
+  const prevAdmins = process.env.ADMIN_EMAILS;
+  const prevUids = process.env.SERVER_RELAY_ALLOWED_UIDS;
+
+  try {
+    delete process.env.ADMIN_EMAILS;
+    delete process.env.SERVER_RELAY_ALLOWED_UIDS;
+
+    // 1. Bootstrap owner email allowed immediately
+    assert.equal(
+      await isAuthorizedForOwnerServerRelays({
+        uid: 'owner_uid',
+        email: 'vijeshkumar.work@gmail.com',
+        idToken: 'fake-token',
+      }),
+      true
+    );
+
+    // 2. External non-admin user blocked when Firestore /admins/{uid} returns 404
+    assert.equal(
+      await isAuthorizedForOwnerServerRelays(
+        {
+          uid: 'external_user_123',
+          email: 'recruiter@othercompany.com',
+          idToken: 'fake-token',
+        },
+        (async () => new Response('{}', { status: 404 })) as typeof fetch
+      ),
+      false
+    );
+
+    // 3. Promoted Firestore admin allowed when /admins/{uid} exists
+    assert.equal(
+      await isAuthorizedForOwnerServerRelays(
+        {
+          uid: 'promoted_admin_uid',
+          email: 'lead@company.com',
+          idToken: 'fake-token',
+        },
+        (async (url: string | URL | Request) => {
+          assert.ok(String(url).includes('/documents/admins/promoted_admin_uid'));
+          return new Response('{"name":"admins/promoted_admin_uid"}', { status: 200 });
+        }) as typeof fetch
+      ),
+      true
+    );
+
+    // 4. Explicit UID allowlist works
+    process.env.SERVER_RELAY_ALLOWED_UIDS = 'trusted_uid_1, trusted_uid_2';
+    assert.equal(
+      await isAuthorizedForOwnerServerRelays({
+        uid: 'trusted_uid_2',
+        email: 'teammate@company.com',
+        idToken: 'fake-token',
+      }),
+      true
+    );
+  } finally {
+    if (prevAdmins === undefined) delete process.env.ADMIN_EMAILS;
+    else process.env.ADMIN_EMAILS = prevAdmins;
+    if (prevUids === undefined) delete process.env.SERVER_RELAY_ALLOWED_UIDS;
+    else process.env.SERVER_RELAY_ALLOWED_UIDS = prevUids;
+  }
+});
+
+test('User-linked WhatsApp Business API credentials encrypt per UID, compute appsecret_proof, and isolate from owner env', async () => {
+  const uidA = 'recruiter_uid_A';
+  const uidB = 'recruiter_uid_B';
+
+  try {
+    // 1. Rejects malformed Phone Number ID
+    const badPhone = await linkUserWhatsAppCredentials(uidA, {
+      phoneNumberId: 'not-numeric',
+      wabaId: '987654321098',
+      accessToken: 'EAA_test_valid_length_token_123456',
+      appSecret: 'app_secret_test_12345',
+    });
+    assert.equal(badPhone.ok, false);
+
+    // 2. Verifies Phone Number ID + WABA ID + Permanent Token + App Secret (appsecret_proof)
+    const expectedProof = computeMetaAppSecretProof(
+      'EAA_recruiter_token_987654321',
+      'my_meta_app_secret_abc'
+    );
+    assert.ok(expectedProof && /^[a-f0-9]{64}$/.test(expectedProof));
+
+    const calledUrls: string[] = [];
+    const linked = await linkUserWhatsAppCredentials(
+      uidA,
+      {
+        phoneNumberId: '555666777888999',
+        wabaId: '111222333444555',
+        accessToken: 'EAA_recruiter_token_987654321',
+        appSecret: 'my_meta_app_secret_abc',
+      },
+      (async (url: string | URL | Request) => {
+        const u = String(url);
+        calledUrls.push(u);
+        assert.ok(u.includes(`appsecret_proof=${expectedProof}`));
+        if (u.includes('/555666777888999')) {
+          return new Response(
+            JSON.stringify({
+              display_phone_number: '+91 98000 11223',
+              verified_name: 'Hiring Desk Co',
+              quality_rating: 'GREEN',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ id: '111222333444555', name: 'Hiring Desk WABA' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch
+    );
+
+    assert.equal(linked.ok, true);
+    if (linked.ok) {
+      assert.equal(linked.status.userLinked, true);
+      assert.equal(linked.status.source, 'user_linked');
+      assert.equal(linked.status.phoneNumberIdPreview, '••••8999');
+      assert.equal(JSON.stringify(linked.status).includes('EAA_recruiter_token'), false);
+      assert.equal(JSON.stringify(linked.status).includes('my_meta_app_secret'), false);
+    }
+    assert.equal(calledUrls.length, 2);
+
+    // 3. Vault resolves uidA's own config, while uidB stays isolated and blocked from owner fallback
+    assert.equal(hasUserLinkedWhatsAppCredentials(uidA), true);
+    assert.equal(hasUserLinkedWhatsAppCredentials(uidB), false);
+
+    const cfgA = getUserLinkedWhatsAppConfig(uidA);
+    assert.ok(cfgA);
+    assert.equal(cfgA?.phoneNumberId, '555666777888999');
+    assert.equal(cfgA?.wabaId, '111222333444555');
+
+    const resolvedB = await resolveWhatsAppCloudConfigForUid(
+      { uid: uidB, email: 'other@company.com', idToken: 'tok' },
+      (async () => new Response('{}', { status: 404 })) as typeof fetch
+    );
+    assert.equal(resolvedB.ok, false);
+
+    // 4. Unlink wipes uidA cleanly
+    unlinkUserWhatsAppCredentials(uidA);
+    assert.equal(hasUserLinkedWhatsAppCredentials(uidA), false);
+    assert.equal(getUserLinkedWhatsAppConfig(uidA), null);
+  } finally {
+    unlinkUserWhatsAppCredentials(uidA);
+    unlinkUserWhatsAppCredentials(uidB);
+  }
+});
+

@@ -19,7 +19,15 @@ import {
 } from '../src/lib/emailOutreachCore.ts';
 import {
   getSmtpRelayStatus,
+  getUserLinkedSmtpConfig,
+  inferSmtpHostAndPort,
+  isAllowedPublicSmtpHost,
+  linkUserSmtpCredentials,
+  mapSmtpConnectionError,
+  openSmtpSessionToken,
   parseEmailSourceFiles,
+  resolveSmtpConfigForUid,
+  unlinkUserSmtpCredentials,
 } from '../server/emailOutreachBrain.ts';
 
 function decodeBase64UrlToUtf8(b64url: string): string {
@@ -351,4 +359,140 @@ test('Server-side multi-file parser extracts & deduplicates CSV, XLSX, PDF, and 
 
   const smtp = getSmtpRelayStatus();
   assert.equal(typeof smtp.configured, 'boolean');
+});
+
+test('Per-UID encrypted multi-provider SMTP vault supports Personal & Official presets, stateless tokens, Reply-To, and blocks SSRF hosts', () => {
+  // SSRF / private host validation (IPv4 + IPv6)
+  assert.equal(isAllowedPublicSmtpHost('smtp.office365.com'), true);
+  assert.equal(isAllowedPublicSmtpHost('smtp-mail.outlook.com'), true);
+  assert.equal(isAllowedPublicSmtpHost('localhost'), false);
+  assert.equal(isAllowedPublicSmtpHost('127.0.0.1'), false);
+  assert.equal(isAllowedPublicSmtpHost('169.254.169.254'), false);
+  assert.equal(isAllowedPublicSmtpHost('192.168.1.10'), false);
+  assert.equal(isAllowedPublicSmtpHost('172.16.0.5'), false);
+  assert.equal(isAllowedPublicSmtpHost('10.0.0.1'), false);
+  assert.equal(isAllowedPublicSmtpHost('::1'), false);
+  assert.equal(isAllowedPublicSmtpHost('fe80::1'), false);
+  assert.equal(isAllowedPublicSmtpHost('fc00::1'), false);
+
+  // Provider auto-detection & presets
+  assert.equal(inferSmtpHostAndPort({ email: 'recruiter@zoho.com' }).host, 'smtp.zoho.com');
+  assert.equal(inferSmtpHostAndPort({ email: 'recruiter@gmail.com' }).host, 'smtp.gmail.com');
+  assert.equal(inferSmtpHostAndPort({ email: 'recruiter@yahoo.com' }).host, 'smtp.mail.yahoo.com');
+  assert.equal(inferSmtpHostAndPort({ email: 'talent@company.com', provider: 'godaddy' }).host, 'smtpout.secureserver.net');
+  assert.equal(inferSmtpHostAndPort({ email: 'talent@company.com', provider: 'hostinger' }).host, 'smtp.hostinger.com');
+
+  const uidA = 'user_outlook_personal_test';
+  const uidB = 'user_outlook_official_test';
+
+  try {
+    // Personal Outlook defaults to smtp-mail.outlook.com:587
+    const resPersonal = linkUserSmtpCredentials({
+      uid: uidA,
+      accountType: 'personal',
+      email: 'recruiter@outlook.com',
+      password: 'app-password-personal',
+    });
+    assert.equal(resPersonal.ok, true);
+    if (resPersonal.ok) {
+      assert.equal(resPersonal.fromEmail, 'recruiter@outlook.com');
+      assert.equal(resPersonal.host, 'smtp-mail.outlook.com');
+      assert.equal(resPersonal.port, 587);
+      assert.equal(resPersonal.accountType, 'personal');
+      assert.equal(resPersonal.provider, 'outlook_personal');
+      assert.ok(resPersonal.smtpSessionToken.startsWith('v1.'));
+    }
+
+    // Official Outlook defaults to smtp.office365.com:587 and supports separate SMTP username
+    const resOfficial = linkUserSmtpCredentials({
+      uid: uidB,
+      accountType: 'official',
+      email: 'talent@acme.com',
+      username: 'smtp-relay-user',
+      password: 'app-password-official',
+    });
+    assert.equal(resOfficial.ok, true);
+    if (resOfficial.ok) {
+      assert.equal(resOfficial.fromEmail, 'talent@acme.com');
+      assert.equal(resOfficial.host, 'smtp.office365.com');
+      assert.equal(resOfficial.port, 587);
+      assert.equal(resOfficial.accountType, 'official');
+      assert.equal(resOfficial.provider, 'outlook_official');
+
+      // Stateless sealed token works for same UID (e.g. across Vercel serverless instances) and fails for wrong UID
+      const tokenCfg = openSmtpSessionToken(uidB, resOfficial.smtpSessionToken);
+      assert.ok(tokenCfg);
+      assert.equal(tokenCfg?.user, 'smtp-relay-user');
+      assert.equal(tokenCfg?.fromEmail, 'talent@acme.com');
+      assert.equal(openSmtpSessionToken('wrong_uid', resOfficial.smtpSessionToken), null);
+    }
+
+    // Rejected private SSRF host returns 400
+    const badHost = linkUserSmtpCredentials({
+      uid: uidA,
+      accountType: 'official',
+      email: 'talent@acme.com',
+      password: 'secret',
+      host: '169.254.169.254',
+    });
+    assert.equal(badHost.ok, false);
+
+    // Public status helper never exposes password
+    const publicInfo = getUserLinkedSmtpConfig(uidA);
+    assert.deepEqual(publicInfo, {
+      linked: true,
+      fromEmail: 'recruiter@outlook.com',
+      host: 'smtp-mail.outlook.com',
+      port: 587,
+      accountType: 'personal',
+      provider: 'outlook_personal',
+    });
+    assert.equal('pass' in publicInfo, false);
+
+    // Runtime isolation: user B resolves own linked config, unlinked non-owner user never gets owner_env
+    const resolvedB = resolveSmtpConfigForUid(uidB, false);
+    assert.equal(resolvedB.configured, true);
+    assert.equal(resolvedB.source, 'user_linked');
+    assert.equal(resolvedB.host, 'smtp.office365.com');
+    assert.equal(resolvedB.fromEmail, 'talent@acme.com');
+
+    // Unlink B from in-memory map, then confirm stateless token still resolves B cleanly (Vercel fallback)
+    if (resOfficial.ok) {
+      unlinkUserSmtpCredentials(uidB);
+      const fromStateless = resolveSmtpConfigForUid(uidB, false, resOfficial.smtpSessionToken);
+      assert.equal(fromStateless.configured, true);
+      assert.equal(fromStateless.source, 'session_token');
+      assert.equal(fromStateless.fromEmail, 'talent@acme.com');
+    }
+
+    const unlinkedNonOwner = resolveSmtpConfigForUid('other_external_uid', false);
+    assert.equal(unlinkedNonOwner.configured, false);
+    assert.equal(unlinkedNonOwner.source, 'none');
+
+    // Unlink cleanly removes credentials
+    assert.equal(unlinkUserSmtpCredentials(uidA), true);
+    assert.equal(getUserLinkedSmtpConfig(uidA).linked, false);
+
+    // Friendly error mapping for Microsoft 365 & Gmail
+    const msErr = mapSmtpConnectionError(
+      new Error('535 5.7.139 Authentication unsuccessful, basic authentication is disabled'),
+      'smtp.office365.com',
+      'talent@acme.com'
+    );
+    assert.ok(msErr.includes('Authenticated SMTP'));
+
+    // Reply-To support in MIME builder
+    const replyMime = decodeBase64UrlToUtf8(
+      buildRawMimeEmail({
+        toEmail: 'candidate@example.com',
+        replyTo: 'talent@acme.com',
+        subject: 'Role Note',
+        body: 'Hello',
+      })
+    );
+    assert.ok(replyMime.includes('Reply-To: talent@acme.com\r\n'));
+  } finally {
+    unlinkUserSmtpCredentials(uidA);
+    unlinkUserSmtpCredentials(uidB);
+  }
 });

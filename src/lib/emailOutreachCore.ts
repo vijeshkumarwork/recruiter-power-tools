@@ -453,15 +453,18 @@ export function buildRawMimeEmail(params: {
   toEmail: string;
   subject: string;
   body: string;
+  replyTo?: string;
   attachment?: EmailMimeAttachment;
 }): string {
   const toClean = sanitizeHeaderValue(params.toEmail).toLowerCase();
+  const replyToClean = params.replyTo ? sanitizeHeaderValue(params.replyTo).toLowerCase() : '';
   const encodedSubject = encodeMimeHeaderSubject(params.subject);
   const bodyNormalized = params.body.replace(/\r?\n/g, '\r\n');
   const bodyBase64 = wrapBase64Lines(
     bytesToBase64(new TextEncoder().encode(bodyNormalized))
   );
 
+  const optionalHeaders = replyToClean ? [`Reply-To: ${replyToClean}`] : [];
   let rawMime: string;
 
   if (params.attachment?.contentBase64) {
@@ -474,6 +477,7 @@ export function buildRawMimeEmail(params: {
 
     rawMime = [
       `To: ${toClean}`,
+      ...optionalHeaders,
       `Subject: ${encodedSubject}`,
       'MIME-Version: 1.0',
       `Content-Type: multipart/mixed; boundary="${boundary}"`,
@@ -495,6 +499,7 @@ export function buildRawMimeEmail(params: {
   } else {
     rawMime = [
       `To: ${toClean}`,
+      ...optionalHeaders,
       `Subject: ${encodedSubject}`,
       'MIME-Version: 1.0',
       'Content-Type: text/plain; charset="UTF-8"',
@@ -522,6 +527,7 @@ export async function sendSingleEmailViaGmailApi(params: {
   toEmail: string;
   subject: string;
   body: string;
+  replyTo?: string;
   attachment?: EmailMimeAttachment;
   signal?: AbortSignal;
 }): Promise<{ messageId: string }> {
@@ -546,6 +552,7 @@ export async function sendSingleEmailViaGmailApi(params: {
     toEmail: params.toEmail,
     subject: params.subject,
     body: params.body,
+    replyTo: params.replyTo,
     attachment: params.attachment,
   });
 

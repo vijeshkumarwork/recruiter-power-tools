@@ -203,22 +203,22 @@ export const FEATURE_ITEMS: FeatureItem[] = [
     title: 'Mobile Contact Sync',
     subtitle: '100+ tagged Google Contacts sync',
     description:
-      'Tag 100+ candidate phone numbers with Req IDs and push directly to Google Contacts via the People API (or CSV/vCard fallback) with zero send timers or daily limits.',
+      'Tag 100+ candidate phone numbers with Req IDs and push directly to Google Contacts via the People API (or CSV/vCard fallback) for manual calls and WhatsApp messages.',
     bullets: [
-      'Formats contacts as Temp - Name - Role - ReqID with +91 normalization',
+      'Formats contacts as Name - Position Title - ID with +91 normalization',
       'Pushes directly to Google Contacts via People API with live progress',
-      'Zero automated send timers, cooldown locks, or WhatsApp daily caps',
+      'Filter by Req ID inside WhatsApp or Phone Contacts for calls and Broadcast lists',
     ],
-    metricLabel: 'Built for 100+ manual mobile calls & texts',
+    metricLabel: 'Built for 100+ manual calls & WhatsApp outreach',
   },
   {
     key: 'email-outreach',
-    title: 'Official Email Outreach',
-    subtitle: 'Automated 1-by-1 Gmail & SMTP sender',
+    title: 'Email Outreach',
+    subtitle: 'Personal or official Gmail & Outlook sender',
     description:
-      'Send your exact message automatically one by one to every candidate directly in the To: field via Gmail or SMTP with an instant kill switch.',
+      'Send your exact message automatically one by one to every candidate directly in the To: field via Personal or Official Gmail or Outlook with an instant kill switch.',
     bullets: [
-      'End-to-end automated Gmail sending without clicking Send per draft',
+      'Connect Personal or Official Gmail / Outlook independently of ATS login',
       'Delivers individual To: emails verbatim with zero BCC grouping',
       'Instant Kill Switch halts remaining queue immediately if needed',
     ],
