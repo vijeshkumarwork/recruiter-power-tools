@@ -440,7 +440,16 @@ export function mapFirebaseAuthError(
     case 'auth/user-not-found':
       return mode === 'reset'
         ? 'No account was found with that email address.'
-        : 'Incorrect email or password. Contact Vijesh if you need help.';
+        : 'Incorrect email or password. Use "Forgot password?" to reset, or continue with Google below.';
+    case 'auth/account-exists-with-different-credential':
+      return 'This email is already linked to another sign-in method. Try Continue with Google or Reset password.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in popup was closed before completing.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not yet authorized in Firebase Console → Authentication → Settings → Authorized domains.';
     case 'auth/email-already-in-use':
       return 'An account with this email already exists. Switch to Sign in instead.';
     case 'auth/weak-password':
@@ -450,7 +459,7 @@ export function mapFirebaseAuthError(
     case 'auth/user-disabled':
       return 'This account is disabled. Contact Vijesh.';
     case 'auth/operation-not-allowed':
-      return 'Email & password sign-in is not turned on yet in Firebase Console. Enable it under Authentication → Sign-in method.';
+      return 'This sign-in method is not turned on yet in Firebase Console. Enable it under Authentication → Sign-in method.';
     case 'auth/network-request-failed':
       return 'Network error. Check your internet connection and try again.';
     default:

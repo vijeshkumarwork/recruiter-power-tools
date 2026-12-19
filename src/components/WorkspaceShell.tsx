@@ -65,10 +65,16 @@ export function WorkspaceShell({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileToolsOpen]);
 
-  const activeModule = getModuleById(activeView === 'admin-access' ? 'home' : activeView);
+  const activeModule = getModuleById(
+    activeView === 'admin-access' ? 'home' : activeView
+  );
   const ActiveModuleComponent = activeModule.component;
   const breadcrumbTitle =
-    activeView === 'admin-access' ? 'User Access' : activeView !== 'home' ? activeModule.title : null;
+    activeView === 'admin-access'
+      ? 'User Access'
+      : activeView !== 'home'
+        ? activeModule.title
+        : null;
   const safeWhatsAppUrl = safeWhatsAppGroupUrl(portalSettings.whatsappGroupUrl);
 
   const handleSelectView = (view: ActiveView) => {

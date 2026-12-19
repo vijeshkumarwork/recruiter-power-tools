@@ -73,7 +73,10 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
 const jsonSmall = express.json({ limit: '64kb' });
 const jsonLarge = express.json({ limit: '10mb' });
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path === '/api/cv-match/export' || req.path === '/api/email-outreach/send-one') {
+  if (
+    req.path === '/api/cv-match/export' ||
+    req.path === '/api/email-outreach/send-one'
+  ) {
     jsonLarge(req, res, next);
     return;
   }

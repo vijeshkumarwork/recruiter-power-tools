@@ -325,13 +325,32 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
         body: formData,
       });
 
-      const payload = (await response.json()) as {
-        data?: TriageBatchResponse;
-        error?: string;
-      };
+      const rawText = await response.text();
+      let payload: { data?: TriageBatchResponse; error?: string } = {};
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText) as { data?: TriageBatchResponse; error?: string };
+        } catch {
+          payload = {};
+        }
+      }
 
       if (!response.ok || !payload.data) {
-        setError(payload.error || 'Could not evaluate resumes right now.');
+        if (response.status === 413) {
+          setError(
+            'Upload batch is too large for the serverless limit (~4.5 MB on Vercel). Try uploading fewer or smaller resume files at a time.'
+          );
+        } else if (response.status === 404) {
+          setError(
+            'CV Matcher API endpoint (/api/cv-match) is not deployed yet on this host. Redeploy the latest code to Vercel and try again.'
+          );
+        } else if (response.status === 504) {
+          setError('CV triage timed out. Try running a smaller batch of resumes.');
+        } else {
+          setError(
+            payload.error || `Could not evaluate resumes right now (HTTP ${response.status}).`
+          );
+        }
         return;
       }
 
@@ -355,8 +374,22 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
       });
 
       if (!response.ok) {
-        const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
-        setError(errPayload.error || 'Failed to generate Excel workbook.');
+        const rawErr = await response.text().catch(() => '');
+        let errPayload: { error?: string } = {};
+        if (rawErr) {
+          try {
+            errPayload = JSON.parse(rawErr) as { error?: string };
+          } catch {
+            errPayload = {};
+          }
+        }
+        if (response.status === 404) {
+          setError(
+            'Excel export endpoint (/api/cv-match/export) is not deployed yet on this host. Redeploy the latest code to Vercel.'
+          );
+        } else {
+          setError(errPayload.error || `Failed to generate Excel workbook (HTTP ${response.status}).`);
+        }
         return;
       }
 
