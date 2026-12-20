@@ -287,6 +287,164 @@
         }
       },
       "required": ["uid", "monthKey", "count", "updatedAt"]
+    },
+    "StorageFolder": {
+      "title": "StorageFolder",
+      "description": "Per-user folder record supporting nested subfolder hierarchies inside the Storage module.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Document ID matching the folder ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the parent user document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the folder.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "parentId": {
+          "type": "string",
+          "description": "Parent folder document ID, or empty string for root-level folders.",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "color": {
+          "type": "string",
+          "description": "Accent color tag for the folder icon.",
+          "enum": ["blue", "indigo", "emerald", "amber", "rose", "slate"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable Firestore creation server Timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore last-update server Timestamp."
+        }
+      },
+      "required": ["id", "uid", "name", "parentId", "color", "createdAt", "updatedAt"]
+    },
+    "StorageFile": {
+      "title": "StorageFile",
+      "description": "Per-user stored file metadata, optional editable note text (max 25 KB), and optional Cloud Storage download URL (no data URIs).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Document ID matching the file ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the parent user document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folderId": {
+          "type": "string",
+          "description": "Parent folder document ID, or empty string for root-level files.",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display filename.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "fileType": {
+          "type": "string",
+          "description": "Whether the item is an uploaded binary/document file or an editable text note.",
+          "enum": ["upload", "note"]
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "MIME type of the file.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "File size in bytes (0 to 25,000,000)."
+        },
+        "contentText": {
+          "type": "string",
+          "description": "Editable plain text or Markdown content for note files (max 25,000 chars).",
+          "minLength": 0,
+          "maxLength": 25000
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Optional Firebase Cloud Storage object path.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "downloadUrl": {
+          "type": "string",
+          "description": "Optional Firebase Cloud Storage HTTPS download URL (data URIs forbidden).",
+          "minLength": 0,
+          "maxLength": 600,
+          "pattern": "^(|https://[^\\s]+)$"
+        },
+        "storageMode": {
+          "type": "string",
+          "description": "Where the file payload is persisted.",
+          "enum": ["note", "indexeddb", "cloud_and_local"]
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional user tags (max 10 strings, each up to 32 chars).",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable Firestore creation server Timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore last-update server Timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "folderId",
+        "name",
+        "fileType",
+        "mimeType",
+        "sizeBytes",
+        "contentText",
+        "storagePath",
+        "downloadUrl",
+        "storageMode",
+        "tags",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -301,6 +459,14 @@
     "/users/{userId}/jdUsage/{monthKey}": {
       "schema": { "$ref": "#/entities/MonthlyPdfUsage" },
       "description": "Per-user monthly PDF download quota counter (max 50 downloads per YYYY-MM month, non-deletable)."
+    },
+    "/users/{userId}/storageFolders/{folderId}": {
+      "schema": { "$ref": "#/entities/StorageFolder" },
+      "description": "Per-user nested folders for organizing notes and uploaded files."
+    },
+    "/users/{userId}/storageFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/StorageFile" },
+      "description": "Per-user saved files metadata, editable note text (max 25 KB), and optional Cloud Storage references."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PortalSettings" },

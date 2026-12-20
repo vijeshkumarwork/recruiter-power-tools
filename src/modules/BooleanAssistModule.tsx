@@ -18,6 +18,14 @@ import {
   readRecentSimplifiedJdText,
   saveBooleanToXRayPayload,
 } from '../lib/sourcingBridge';
+import {
+  formatOrGroupForPortal,
+  formatSecondarySkillsForPortal,
+  readStoredBooleanPortalMode,
+  saveBooleanPortalMode,
+  transformBooleanExpressionForPortal,
+  type BooleanPortalMode,
+} from '../lib/booleanPlatformFormat';
 import type { ModuleViewProps } from './types';
 
 interface Stage1ParagraphRow {
@@ -38,10 +46,14 @@ interface BoxCBlueprint {
     handsOnTools: string[];
   };
   secondarySkills: string[];
+  jdContext?: string[];
+  recruiterNotes?: string[];
   addOns: {
     exclusions: string[];
     domainIndustry: string[];
     targetCompanies: string[];
+    targetCompaniesPrimary?: string[];
+    targetCompaniesSecondary?: string[];
   };
 }
 
@@ -57,6 +69,8 @@ interface BoxDBooleanBlocks {
   notExclusions: string;
   domainIndustry: string;
   targetCompanies: string;
+  targetCompaniesPrimary?: string;
+  targetCompaniesSecondary?: string;
 }
 
 interface BooleanArchitectOutput {
@@ -68,23 +82,8 @@ interface BooleanArchitectOutput {
   boxD: BoxDBooleanBlocks;
 }
 
-type BooleanStreamEvent =
-  | { type: 'started' }
-  | { type: 'init'; totalBlocks: number; model?: string }
-  | { type: 'row'; data: Stage1ParagraphRow }
-  | {
-      type: 'complete';
-      data: {
-        roleLabel: string;
-        hiringCompany: string;
-        boxC: BoxCBlueprint;
-        boxD: BoxDBooleanBlocks;
-      };
-    }
-  | { type: 'error'; message: string };
-
 const BOOLEAN_4BOX_CACHE_KEY = 'rp_boolean_assist_4box_v3';
-const CLIENT_TIMEOUT_MS = 50_000;
+const CLIENT_TIMEOUT_MS = 68_000;
 
 function readSimplifiedJdInput(): string {
   return readRecentSimplifiedJdText();
@@ -118,6 +117,7 @@ interface CopyCodeBlockProps {
   optionalTag?: string;
   subtitle?: string;
   code: string;
+  emptyNote?: string;
   copiedKey: string | null;
   onCopy: (key: string, text: string) => void;
 }
@@ -128,6 +128,7 @@ function CopyCodeBlock({
   optionalTag,
   subtitle,
   code,
+  emptyNote,
   copiedKey,
   onCopy,
 }: CopyCodeBlockProps) {
@@ -150,29 +151,36 @@ function CopyCodeBlock({
             <p className="text-[12.5px] text-slate-500 mt-0.5">{subtitle}</p>
           )}
         </div>
-        <button
-          type="button"
-          disabled={!code}
-          onClick={() => onCopy(id, code)}
-          className="inline-flex items-center gap-1 rounded-[7px] border border-slate-200 hover:bg-slate-50 disabled:opacity-40 px-2.5 py-1.5 text-[12px] font-medium text-slate-700 cursor-pointer shrink-0 whitespace-nowrap"
-        >
-          {isCopied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-              <span>Copied</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Copy</span>
-            </>
-          )}
-        </button>
+        {code && (
+          <button
+            type="button"
+            onClick={() => onCopy(id, code)}
+            className="inline-flex items-center gap-1 rounded-[7px] border border-slate-200 hover:bg-slate-50 px-2.5 py-1.5 text-[12px] font-medium text-slate-700 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            {isCopied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
-      <pre className="rounded-[9px] border border-slate-200/85 bg-slate-50/80 px-3.5 py-3 text-[13px] leading-[1.6] font-mono text-[#131b2e] whitespace-pre-wrap break-words select-all">
-        {code || '—'}
-      </pre>
+      {code ? (
+        <pre className="rounded-[9px] border border-slate-200/85 bg-slate-50/80 px-3.5 py-3 text-[13px] leading-[1.6] font-mono text-[#131b2e] whitespace-pre-wrap break-words select-all">
+          {code}
+        </pre>
+      ) : (
+        <p className="rounded-[9px] border border-slate-200/70 bg-slate-50/50 px-3.5 py-2.5 text-[12.5px] text-slate-500">
+          {emptyNote ?? '—'}
+        </p>
+      )}
     </div>
   );
 }
@@ -184,10 +192,12 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
   const [dismissedCarryOver, setDismissedCarryOver] = useState(false);
 
   const [result, setResult] = useState<BooleanArchitectOutput | null>(null);
-  const [streamingRows, setStreamingRows] = useState<Stage1ParagraphRow[]>([]);
-  const [totalBlocks, setTotalBlocks] = useState(0);
-  const [streamStarted, setStreamStarted] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
+  const [isLoadingBreakdown, setIsLoadingBreakdown] = useState(false);
+  const [breakdownError, setBreakdownError] = useState<string | null>(null);
+  const [portalMode, setPortalMode] = useState<BooleanPortalMode>(() =>
+    typeof window !== 'undefined' ? readStoredBooleanPortalMode() : 'naukri'
+  );
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isLoadingAddOns, setIsLoadingAddOns] = useState(false);
   const [addOnsError, setAddOnsError] = useState<string | null>(null);
@@ -310,115 +320,43 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
     setError(null);
     setAddOnsError(null);
     setIsLoadingAddOns(false);
+    setBreakdownError(null);
+    setIsLoadingBreakdown(false);
+    setShowBreakdown(false);
     setDismissedCarryOver(true);
-    setStreamingRows([]);
-    setTotalBlocks(0);
-    setStreamStarted(false);
     if (overrideText) {
       setJdInput(trimmed);
     }
 
-    const accumulatedRows: Stage1ParagraphRow[] = [];
-    let streamError: string | null = null;
-    let completedPayload: {
-      roleLabel: string;
-      hiringCompany: string;
-      boxC: BoxCBlueprint;
-      boxD: BoxDBooleanBlocks;
-    } | null = null;
-
-    const handleStreamLine = (rawLine: string) => {
-      const line = rawLine.trim();
-      if (!line) return;
-      let event: BooleanStreamEvent;
-      try {
-        event = JSON.parse(line) as BooleanStreamEvent;
-      } catch {
-        return;
-      }
-
-      if (event.type === 'started') {
-        setStreamStarted(true);
-      } else if (event.type === 'init') {
-        setStreamStarted(true);
-        setTotalBlocks(event.totalBlocks);
-      } else if (event.type === 'row') {
-        accumulatedRows.push(event.data);
-        setStreamingRows([...accumulatedRows]);
-      } else if (event.type === 'complete') {
-        completedPayload = event.data;
-        setResult({
-          roleLabel: event.data.roleLabel,
-          hiringCompany: event.data.hiringCompany || '',
-          addOnsLoaded: false,
-          stage1Rows: [...accumulatedRows],
-          boxC: event.data.boxC,
-          boxD: event.data.boxD,
-        });
-        setShowBreakdown(false);
-        setLastAnalyzedJd(trimmed);
-      } else if (event.type === 'error') {
-        streamError = event.message;
-        setError(event.message);
-      }
-    };
-
     try {
-      const response = await fetch('/api/boolean-extract-stream', {
+      const response = await fetch('/api/boolean-extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jdText: trimmed }),
         signal: controller.signal,
       });
 
-      if (!response.ok) {
-        let message = 'Could not analyze the JD right now.';
-        try {
-          const payload = (await response.json()) as { error?: string };
-          if (payload.error) message = payload.error;
-        } catch {
-          // Ignore JSON error
-        }
-        setError(message);
+      const payload = (await response.json().catch(() => ({}))) as {
+        data?: BooleanArchitectOutput;
+        error?: string;
+      };
+
+      if (!response.ok || !payload.data) {
+        setError(payload.error || 'Could not analyze the JD right now.');
         return;
       }
 
-      if (!response.body) {
-        setError('Streaming response unavailable in this browser. Please try again.');
-        return;
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        let nlIdx = buffer.indexOf('\n');
-        while (nlIdx !== -1) {
-          const line = buffer.slice(0, nlIdx);
-          buffer = buffer.slice(nlIdx + 1);
-          handleStreamLine(line);
-          nlIdx = buffer.indexOf('\n');
-        }
-      }
-
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        handleStreamLine(buffer);
-      }
-
-      if (!streamError && !completedPayload && !timedOut) {
-        setError('Stream ended before the Boolean blueprint finished. Please retry.');
-      } else if (completedPayload) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+      setResult({
+        ...payload.data,
+        hiringCompany: payload.data.hiringCompany || '',
+        addOnsLoaded: false,
+        stage1Rows: [],
+      });
+      setLastAnalyzedJd(trimmed);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       if (timedOut) {
-        setError('Request timed out after 50 seconds. Please retry.');
+        setError('Request timed out. Please retry.');
       } else if (!(err instanceof DOMException && err.name === 'AbortError')) {
         setError('Network error while analyzing the JD. Please try again.');
       }
@@ -428,6 +366,52 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
         abortRef.current = null;
       }
       setIsAnalyzing(false);
+    }
+  };
+
+  const handleToggleBreakdown = async () => {
+    if (!result) return;
+    if (showBreakdown) {
+      setShowBreakdown(false);
+      return;
+    }
+
+    setShowBreakdown(true);
+    setBreakdownError(null);
+
+    if (result.stage1Rows.length > 0 || isLoadingBreakdown) return;
+
+    const sourceJd = (lastAnalyzedJd || jdInput).trim();
+    if (sourceJd.length < 30) {
+      setBreakdownError('Job Description text is needed to load the A & B context box.');
+      return;
+    }
+
+    setIsLoadingBreakdown(true);
+    try {
+      const response = await fetch('/api/boolean-breakdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jdText: sourceJd }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        data?: { stage1Rows: Stage1ParagraphRow[] };
+        error?: string;
+      };
+
+      if (!response.ok || !payload.data?.stage1Rows) {
+        setBreakdownError(payload.error || 'Could not load the A & B context box right now.');
+        return;
+      }
+
+      setResult((prev) =>
+        prev ? { ...prev, stage1Rows: payload.data?.stage1Rows ?? [] } : prev
+      );
+    } catch {
+      setBreakdownError('Network error while loading the A & B context box. Please retry.');
+    } finally {
+      setIsLoadingBreakdown(false);
     }
   };
 
@@ -446,12 +430,11 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
     setIsAnalyzing(false);
     setIsLoadingAddOns(false);
     setAddOnsError(null);
+    setIsLoadingBreakdown(false);
+    setBreakdownError(null);
     setJdInput('');
     setLastAnalyzedJd('');
     setResult(null);
-    setStreamingRows([]);
-    setTotalBlocks(0);
-    setStreamStarted(false);
     setShowBreakdown(false);
     setError(null);
     setDismissedCarryOver(false);
@@ -490,6 +473,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
           jdText: sourceJd,
           roleLabel: result.roleLabel,
           hiringCompany: result.hiringCompany,
+          location: result.boxC.location,
           existingTerms,
         }),
       });
@@ -499,9 +483,13 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
           exclusions: string[];
           domainIndustry: string[];
           targetCompanies: string[];
+          targetCompaniesPrimary?: string[];
+          targetCompaniesSecondary?: string[];
           notExclusions: string;
           domainIndustryBoolean: string;
           targetCompaniesBoolean: string;
+          targetCompaniesPrimaryBoolean?: string;
+          targetCompaniesSecondaryBoolean?: string;
         };
         error?: string;
       };
@@ -523,6 +511,8 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                   exclusions: addOns.exclusions,
                   domainIndustry: addOns.domainIndustry,
                   targetCompanies: addOns.targetCompanies,
+                  targetCompaniesPrimary: addOns.targetCompaniesPrimary,
+                  targetCompaniesSecondary: addOns.targetCompaniesSecondary,
                 },
               },
               boxD: {
@@ -530,6 +520,8 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                 notExclusions: addOns.notExclusions,
                 domainIndustry: addOns.domainIndustryBoolean,
                 targetCompanies: addOns.targetCompaniesBoolean,
+                targetCompaniesPrimary: addOns.targetCompaniesPrimaryBoolean,
+                targetCompaniesSecondary: addOns.targetCompaniesSecondaryBoolean,
               },
             }
           : prev
@@ -573,19 +565,126 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
     onNavigateModule('xray-search');
   };
 
+  const handlePortalModeChange = (next: BooleanPortalMode) => {
+    setPortalMode(next);
+    saveBooleanPortalMode(next);
+  };
+
+  const displayBoxD = useMemo<BoxDBooleanBlocks | null>(() => {
+    if (!result) return null;
+    const rawClusterA = result.boxD.primarySkills.clusterA || '';
+    const clusterA = /\s+AND\s+/.test(rawClusterA)
+      ? transformBooleanExpressionForPortal(rawClusterA, portalMode)
+      : formatOrGroupForPortal(
+          result.boxC.primarySkills.coreDomainAnchor,
+          portalMode,
+          true
+        ) || rawClusterA;
+
+    return {
+      title:
+        formatOrGroupForPortal(result.boxC.titles, portalMode, false) ||
+        result.boxD.title,
+      contextWords:
+        formatOrGroupForPortal(result.boxC.primarySkills.contextWords, portalMode, true) ||
+        result.boxD.contextWords,
+      primarySkills: {
+        clusterA,
+        clusterB:
+          formatOrGroupForPortal(
+            result.boxC.primarySkills.architectureFoundations,
+            portalMode,
+            true
+          ) || result.boxD.primarySkills.clusterB,
+        clusterC:
+          formatOrGroupForPortal(
+            result.boxC.primarySkills.handsOnTools,
+            portalMode,
+            true
+          ) || result.boxD.primarySkills.clusterC,
+      },
+      secondarySkill:
+        formatSecondarySkillsForPortal(result.boxC.secondarySkills, portalMode) ||
+        result.boxD.secondarySkill,
+      notExclusions: '',
+      domainIndustry: formatOrGroupForPortal(
+        result.boxC.addOns.domainIndustry,
+        portalMode,
+        true
+      ),
+      targetCompanies: formatOrGroupForPortal(
+        result.boxC.addOns.targetCompanies,
+        portalMode,
+        false
+      ),
+      targetCompaniesPrimary: formatOrGroupForPortal(
+        result.boxC.addOns.targetCompaniesPrimary ??
+          result.boxC.addOns.targetCompanies.slice(
+            0,
+            Math.ceil(result.boxC.addOns.targetCompanies.length / 2)
+          ),
+        portalMode,
+        false
+      ),
+      targetCompaniesSecondary: formatOrGroupForPortal(
+        result.boxC.addOns.targetCompaniesSecondary ??
+          result.boxC.addOns.targetCompanies.slice(
+            Math.ceil(result.boxC.addOns.targetCompanies.length / 2)
+          ),
+        portalMode,
+        false
+      ),
+    };
+  }, [result, portalMode]);
+
   return (
     <div className="max-w-[1140px] mx-auto min-h-[calc(100vh-120px)] flex flex-col gap-5">
       {/* Minimal Sticky Header */}
       <div className="sticky top-[64px] z-20 -mx-1 px-1 pt-1 pb-3 bg-white/95 backdrop-blur-sm flex flex-wrap items-center justify-between gap-3 border-b border-slate-100">
-        <div className="flex items-baseline gap-2.5 min-w-0">
-          <h1 className="text-[20px] font-bold tracking-[-0.02em] text-[#131b2e]">
-            Boolean Assist
-          </h1>
-          {result?.roleLabel && (
-            <span className="text-[13px] font-medium text-slate-500 truncate max-w-[380px]">
-              · {result.roleLabel}
-            </span>
-          )}
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
+          <div className="flex items-baseline gap-2.5 min-w-0">
+            <h1 className="text-[20px] font-bold tracking-[-0.02em] text-[#131b2e]">
+              Boolean Assist
+            </h1>
+            {result?.roleLabel && (
+              <span className="text-[13px] font-medium text-slate-500 truncate max-w-[300px]">
+                · {result.roleLabel}
+              </span>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Boolean syntax mode"
+            className="inline-flex items-center rounded-[8px] border border-slate-200 bg-slate-100/80 p-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => handlePortalModeChange('naukri')}
+              aria-pressed={portalMode === 'naukri'}
+              title={'Naukri mode: converts plurals and variants to * wildcards (e.g., LLM*, "Graph Database*", "Knowledge Graph*")'}
+              className={`rounded-[6px] px-2.5 py-1 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                portalMode === 'naukri'
+                  ? 'bg-white text-[#131b2e] shadow-xs'
+                  : 'text-slate-600 hover:text-[#131b2e]'
+              }`}
+            >
+              Naukri
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePortalModeChange('linkedin')}
+              aria-pressed={portalMode === 'linkedin'}
+              title="LinkedIn mode: expands singular, plural, and spelling variants explicitly (no * wildcards)"
+              className={`rounded-[6px] px-2.5 py-1 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                portalMode === 'linkedin'
+                  ? 'bg-white text-[#131b2e] shadow-xs'
+                  : 'text-slate-600 hover:text-[#131b2e]'
+              }`}
+            >
+              LinkedIn
+            </button>
+          </div>
         </div>
 
         {result && !isAnalyzing && (
@@ -601,15 +700,13 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
 
             <button
               type="button"
-              onClick={() => setShowBreakdown((v) => !v)}
+              onClick={() => void handleToggleBreakdown()}
               aria-expanded={showBreakdown}
               className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-white hover:bg-slate-50 px-3 py-1.5 text-[12.5px] font-medium text-[#131b2e] cursor-pointer whitespace-nowrap"
             >
               <Layers className="w-3.5 h-3.5 text-[#2859c5]" aria-hidden="true" />
               <span>
-                {showBreakdown
-                  ? 'Hide Breakdown Architect (A · B · C · D)'
-                  : 'Breakdown Architect (A · B · C · D)'}
+                {showBreakdown ? 'Hide A & B Context Box' : 'Show A & B Context Box'}
               </span>
               {showBreakdown ? (
                 <ChevronUp className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
@@ -676,23 +773,17 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
           </div>
         )}
 
-        {/* Streaming Progress + Live Stage 1 Rows + Box C/D Skeletons */}
+        {/* Direct Boolean Loading State (No A/B/C/D Overhead) */}
         {isAnalyzing ? (
-          <div className="space-y-6 pb-2">
-            <div className="rounded-[12px] border border-[#2859c5]/20 bg-gradient-to-br from-[#f8fbff] to-white p-4 sm:p-5 flex items-center justify-between gap-3">
+          <div className="space-y-4 pb-2">
+            <div className="rounded-[12px] border border-[#2859c5]/20 bg-gradient-to-br from-[#f8fbff] to-white p-5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Loader2
                   className="w-4 h-4 text-[#2859c5] animate-spin shrink-0"
                   aria-hidden="true"
                 />
                 <p className="text-[14px] font-semibold text-[#131b2e]">
-                  {totalBlocks > 0
-                    ? streamingRows.length < totalBlocks
-                      ? `Decoding block ${streamingRows.length + 1} of ${totalBlocks}…`
-                      : `Decoded ${totalBlocks} blocks — finalizing Box C & Box D…`
-                    : streamStarted
-                      ? 'Stream open — reading JD blocks…'
-                      : 'Connecting to Sourcing Architect…'}
+                  Reading the full JD and building your 7 Boolean &amp; recruiter blocks…
                 </p>
               </div>
               <span className="text-[12px] font-medium text-slate-400 tabular-nums shrink-0">
@@ -700,106 +791,16 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
               </span>
             </div>
 
-            {streamingRows.length > 0 && (
-              <div className="space-y-3">
-                <div className="flex items-baseline justify-between gap-2 px-0.5">
-                  <h2 className="text-[13px] font-bold uppercase tracking-[0.04em] text-slate-500">
-                    Stage 1 · Live Paragraph Breakdown
-                  </h2>
-                  <span className="text-[12px] text-slate-400 tabular-nums">
-                    {streamingRows.length} / {totalBlocks || streamingRows.length} blocks
-                  </span>
+            <div className="space-y-3">
+              {[1, 2, 3, 4].map((n) => (
+                <div
+                  key={n}
+                  className="rounded-[12px] border border-slate-200/80 bg-white p-5 space-y-2.5"
+                >
+                  <div className="h-4 w-44 rounded bg-slate-100 animate-pulse" />
+                  <div className="h-11 w-full rounded bg-slate-100 animate-pulse" />
                 </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6">
-                  <div className="rounded-t-[12px] border border-slate-200/90 bg-slate-100/70 px-5 py-3">
-                    <h3 className="text-[14px] font-bold text-[#131b2e]">
-                      A · Original JD
-                    </h3>
-                  </div>
-                  <div className="hidden lg:block rounded-t-[12px] border border-slate-200/90 bg-slate-100/70 px-5 py-3">
-                    <h3 className="text-[14px] font-bold text-[#131b2e]">
-                      B · Context, Primary &amp; Secondary Skills
-                    </h3>
-                  </div>
-
-                  {streamingRows.map((row, idx) => {
-                    const isLast = idx === streamingRows.length - 1;
-                    return (
-                      <Fragment key={idx}>
-                        <div
-                          className={`border-x border-b border-slate-200/90 bg-white px-5 py-4 ${
-                            isLast ? 'lg:rounded-b-[12px]' : ''
-                          }`}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <span className="text-[11px] font-semibold text-slate-400 tabular-nums mt-0.5 shrink-0">
-                              {String(idx + 1).padStart(2, '0')}
-                            </span>
-                            <p className="text-[13.5px] leading-[1.6] text-slate-700 whitespace-pre-wrap break-words">
-                              {row.originalJd}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div
-                          className={`border-x border-b border-slate-200/90 bg-white px-5 py-4 space-y-3 ${
-                            isLast ? 'rounded-b-[12px] mb-0' : 'mb-4 lg:mb-0'
-                          }`}
-                        >
-                          <p className="text-[13.5px] leading-[1.55] text-[#131b2e]">
-                            <span className="font-semibold">Context: </span>
-                            <span className="text-slate-700">{row.context}</span>
-                          </p>
-                          {row.primarySkills.length > 0 && (
-                            <div className="space-y-1">
-                              <p className="text-[12px] font-semibold text-[#131b2e]">
-                                Primary Skills (Must Have):
-                              </p>
-                              <TokenRow items={row.primarySkills} />
-                            </div>
-                          )}
-                          {row.secondarySkills.length > 0 && (
-                            <div className="space-y-1">
-                              <p className="text-[12px] font-semibold text-slate-600">
-                                Secondary Skills (Good to Have):
-                              </p>
-                              <TokenRow items={row.secondarySkills} />
-                            </div>
-                          )}
-                        </div>
-                      </Fragment>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Lightweight Box C & Box D Skeleton Placeholders */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
-              <div className="rounded-[12px] border border-slate-200/80 bg-white p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-semibold text-slate-500">
-                    C · Organized Sourcing Blueprint
-                  </span>
-                  <span className="text-[11.5px] text-slate-400">Building…</span>
-                </div>
-                <div className="h-4 w-1/2 rounded bg-slate-100 animate-pulse" />
-                <div className="h-10 w-full rounded bg-slate-100 animate-pulse" />
-                <div className="h-10 w-5/6 rounded bg-slate-100 animate-pulse" />
-              </div>
-
-              <div className="rounded-[12px] border border-slate-200/80 bg-white p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-semibold text-slate-500">
-                    D · Modular Boolean Strings
-                  </span>
-                  <span className="text-[11.5px] text-slate-400">Pending blueprint…</span>
-                </div>
-                <div className="h-4 w-1/2 rounded bg-slate-100 animate-pulse" />
-                <div className="h-10 w-full rounded bg-slate-100 animate-pulse" />
-                <div className="h-10 w-5/6 rounded bg-slate-100 animate-pulse" />
-              </div>
+              ))}
             </div>
           </div>
         ) : !result ? (
@@ -811,25 +812,52 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
               Turn Any JD Into Ready-to-Use Boolean Strings
             </h2>
             <p className="mt-1.5 max-w-xl text-[13.5px] leading-[1.6] text-slate-500">
-              Paste a Job Description below to get clean, copy-ready Boolean strings for titles, skills, and context—with the full breakdown architect tucked away whenever you want to see how it was built.
+              Paste a Job Description below to jump straight into your 7 Boolean &amp; recruiter blocks. The paragraph-by-paragraph A &amp; B context box stays optional on demand whenever you want to inspect it.
             </p>
           </div>
         ) : (
           <div className="space-y-8 pb-2">
-            {/* COLLAPSIBLE 4-BOX BREAKDOWN (HIDDEN BY DEFAULT — OPEN ON CURIOSITY) */}
+            {/* ON-DEMAND A & B CONTEXT BOX (SEPARATE FEATURE — ONLY LOADED ON CLICK) */}
             {showBreakdown && (
-              <div className="rounded-[14px] border border-slate-200/90 bg-slate-50/50 p-4 sm:p-6 space-y-10">
-                {/* TOP PAIR: BOX A & BOX B */}
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
-                    <h2 className="text-[13px] font-bold uppercase tracking-[0.04em] text-slate-500">
-                      Stage 1 · Core Role Understanding (Paragraph by Paragraph)
+              <div className="rounded-[14px] border border-slate-200/90 bg-slate-50/50 p-4 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                  <div>
+                    <h2 className="text-[14px] font-bold text-[#131b2e]">
+                      A &amp; B Context Box (Paragraph-by-Paragraph Breakdown)
                     </h2>
-                    <span className="text-[12px] text-slate-400">
-                      {result.stage1Rows.length} sections
-                    </span>
+                    <p className="text-[12.5px] text-slate-500 mt-0.5">
+                      Loaded separately on demand — does not delay or affect your Boolean strings below.
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowBreakdown(false)}
+                    className="rounded-[7px] border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1 text-[12px] font-medium text-slate-700 cursor-pointer shrink-0"
+                  >
+                    Hide
+                  </button>
+                </div>
 
+                {isLoadingBreakdown ? (
+                  <div className="rounded-[12px] border border-slate-200/80 bg-white p-6 flex items-center gap-2.5 text-[13.5px] text-slate-600">
+                    <Loader2 className="w-4 h-4 text-[#2859c5] animate-spin shrink-0" aria-hidden="true" />
+                    <span>Generating paragraph-by-paragraph A &amp; B context breakdown…</span>
+                  </div>
+                ) : breakdownError ? (
+                  <div className="rounded-[10px] border border-red-200 bg-red-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-[12.5px] font-medium text-red-700">{breakdownError}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBreakdown(false);
+                        window.setTimeout(() => void handleToggleBreakdown(), 0);
+                      }}
+                      className="rounded-[7px] border border-red-200 bg-white hover:bg-red-50 px-3 py-1 text-[12px] font-semibold text-red-700 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : result.stage1Rows.length > 0 ? (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6">
                     <div className="rounded-t-[12px] border border-slate-200/90 bg-slate-100/70 px-5 py-3.5">
                       <h3 className="text-[14px] font-bold text-[#131b2e]">
@@ -845,7 +873,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                         B · Context, Primary &amp; Secondary Skills
                       </h3>
                       <p className="text-[12px] text-slate-500 mt-0.5">
-                        Core ideology, must-have signals &amp; good-to-have skills per paragraph
+                        Extracted expectation, must-have &amp; preferred signals per paragraph
                       </p>
                     </div>
 
@@ -904,300 +932,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                       );
                     })}
                   </div>
-                </div>
-
-                {/* BOTTOM PAIR: BOX C & BOX D */}
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
-                    <h2 className="text-[13px] font-bold uppercase tracking-[0.04em] text-slate-500">
-                      Stage 2 · Organized Blueprint &amp; Modular Boolean Strings
-                    </h2>
-                    <span className="text-[12px] text-slate-400">
-                      Box C organizes all signals · Box D maps them to Boolean
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                    {/* BOX C */}
-                    <section className="rounded-[12px] border border-slate-200/90 bg-white overflow-hidden">
-                      <div className="border-b border-slate-200/80 bg-slate-100/70 px-5 py-3.5">
-                        <h3 className="text-[14px] font-bold text-[#131b2e]">
-                          C · Organized Sourcing Blueprint
-                        </h3>
-                        <p className="text-[12px] text-slate-500 mt-0.5">
-                          Consolidated from Box B into Titles, Location, Experience, Skills &amp; Add-Ons
-                        </p>
-                      </div>
-
-                      <div className="divide-y divide-slate-100">
-                        <div className="p-5 space-y-2">
-                          <h4 className="text-[13.5px] font-bold text-[#131b2e]">
-                            Titles
-                          </h4>
-                          <TokenRow items={result.boxC.titles} />
-                        </div>
-
-                        <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <div className="space-y-1">
-                            <h4 className="text-[13.5px] font-bold text-[#131b2e]">
-                              Location
-                            </h4>
-                            <p className="text-[13px] text-slate-700">
-                              {result.boxC.location || 'Not stated in JD (use portal filter)'}
-                            </p>
-                          </div>
-                          <div className="space-y-1">
-                            <h4 className="text-[13.5px] font-bold text-[#131b2e]">
-                              Experience Level
-                            </h4>
-                            <p className="text-[13px] text-slate-700">
-                              {result.boxC.experienceLevel || 'Not stated in JD (use portal filter)'}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="p-5 space-y-3.5">
-                          <h4 className="text-[13.5px] font-bold text-[#131b2e]">
-                            Primary Skills (Must Have)
-                          </h4>
-
-                          <div className="space-y-1.5">
-                            <p className="text-[12px] font-semibold text-slate-600">
-                              Context &amp; Motion Words
-                            </p>
-                            <TokenRow items={result.boxC.primarySkills.contextWords} />
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <p className="text-[12px] font-semibold text-slate-600">
-                              Core Domain Anchor
-                            </p>
-                            <TokenRow items={result.boxC.primarySkills.coreDomainAnchor} />
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <p className="text-[12px] font-semibold text-slate-600">
-                              Architecture &amp; Foundations
-                            </p>
-                            <TokenRow items={result.boxC.primarySkills.architectureFoundations} />
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <p className="text-[12px] font-semibold text-slate-600">
-                              Hands-On Tools &amp; Languages
-                            </p>
-                            <TokenRow items={result.boxC.primarySkills.handsOnTools} />
-                          </div>
-                        </div>
-
-                        <div className="p-5 space-y-2">
-                          <h4 className="text-[13.5px] font-bold text-[#131b2e]">
-                            Secondary Skills (Good to Have)
-                          </h4>
-                          <TokenRow
-                            items={result.boxC.secondarySkills}
-                            emptyText="No secondary skills mentioned"
-                          />
-                        </div>
-
-                        <div className="p-5 space-y-3.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <h4 className="text-[13.5px] font-bold text-[#131b2e]">
-                              Add-Ons (Domain, Exclusions &amp; Target Companies)
-                            </h4>
-                            {!result.addOnsLoaded && (
-                              <button
-                                type="button"
-                                disabled={isLoadingAddOns}
-                                onClick={() => void handleGenerateAddOns()}
-                                className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#2859c5] hover:bg-[#1e4ab0] disabled:opacity-60 px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer whitespace-nowrap"
-                              >
-                                {isLoadingAddOns ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                                ) : (
-                                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                                )}
-                                <span>
-                                  {isLoadingAddOns
-                                    ? 'Generating…'
-                                    : 'Generate Add-Ons (NOT, Domain & Target Companies)'}
-                                </span>
-                              </button>
-                            )}
-                          </div>
-
-                          {addOnsError && (
-                            <p className="text-[12.5px] text-red-600">{addOnsError}</p>
-                          )}
-
-                          {!result.addOnsLoaded ? (
-                            <p className="text-[12.5px] text-slate-500">
-                              Optional on-demand step (kept separate for faster initial loading).
-                            </p>
-                          ) : (
-                            <>
-                              <div className="space-y-1.5">
-                                <p className="text-[12px] font-semibold text-slate-600">
-                                  Domain / Industry
-                                </p>
-                                <TokenRow items={result.boxC.addOns.domainIndustry} />
-                              </div>
-
-                              <div className="space-y-1.5">
-                                <p className="text-[12px] font-semibold text-slate-600">
-                                  Exclusions (NOT)
-                                </p>
-                                <TokenRow items={result.boxC.addOns.exclusions} />
-                              </div>
-
-                              <div className="space-y-1.5">
-                                <p className="text-[12px] font-semibold text-slate-600">
-                                  Target Companies ({result.boxC.addOns.targetCompanies.length})
-                                </p>
-                                <TokenRow items={result.boxC.addOns.targetCompanies} />
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </section>
-
-                    {/* BOX D */}
-                    <section className="rounded-[12px] border border-slate-200/90 bg-white overflow-hidden">
-                      <div className="border-b border-slate-200/80 bg-slate-100/70 px-5 py-3.5">
-                        <h3 className="text-[14px] font-bold text-[#131b2e]">
-                          D · Original Boolean Strings
-                        </h3>
-                        <p className="text-[12px] text-slate-500 mt-0.5">
-                          Source signals mapped into copy-ready Boolean strings
-                        </p>
-                      </div>
-
-                      <div className="divide-y divide-slate-100">
-                        <div className="p-5">
-                          <CopyCodeBlock
-                            id="bd-title"
-                            title="1. Title"
-                            code={result.boxD.title}
-                            copiedKey={copiedKey}
-                            onCopy={(key, text) => void handleCopy(key, text)}
-                          />
-                        </div>
-                        <div className="p-5">
-                          <CopyCodeBlock
-                            id="bd-context"
-                            title="2. Context Words"
-                            code={result.boxD.contextWords}
-                            copiedKey={copiedKey}
-                            onCopy={(key, text) => void handleCopy(key, text)}
-                          />
-                        </div>
-                        <div className="p-5 space-y-4">
-                          <h4 className="text-[14px] font-bold text-[#131b2e]">
-                            3. Primary Skill Clusters
-                          </h4>
-                          <CopyCodeBlock
-                            id="bd-cluster-a"
-                            title="[Cluster A - Core Domain Anchor (Always Keep)]"
-                            code={result.boxD.primarySkills.clusterA}
-                            copiedKey={copiedKey}
-                            onCopy={(key, text) => void handleCopy(key, text)}
-                          />
-                          <CopyCodeBlock
-                            id="bd-cluster-b"
-                            title="[Cluster B - Architecture & Foundations (Toggle 1)]"
-                            code={result.boxD.primarySkills.clusterB}
-                            copiedKey={copiedKey}
-                            onCopy={(key, text) => void handleCopy(key, text)}
-                          />
-                          <CopyCodeBlock
-                            id="bd-cluster-c"
-                            title="[Cluster C - Hands-On Tools & Languages (Toggle 2)]"
-                            code={result.boxD.primarySkills.clusterC}
-                            copiedKey={copiedKey}
-                            onCopy={(key, text) => void handleCopy(key, text)}
-                          />
-                        </div>
-                        <div className="p-5">
-                          <CopyCodeBlock
-                            id="bd-secondary"
-                            title="4. Secondary Skill"
-                            code={result.boxD.secondarySkill}
-                            copiedKey={copiedKey}
-                            onCopy={(key, text) => void handleCopy(key, text)}
-                          />
-                        </div>
-                        {!result.addOnsLoaded ? (
-                          <div className="p-5 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div>
-                                <h4 className="text-[13.5px] font-bold text-[#131b2e]">
-                                  5–7. Optional Add-Ons (NOT, Domain &amp; Target Companies)
-                                </h4>
-                                <p className="text-[12px] text-slate-500 mt-0.5">
-                                  Generate Sections 5, 6 &amp; 7 on demand when needed.
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                disabled={isLoadingAddOns}
-                                onClick={() => void handleGenerateAddOns()}
-                                className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#2859c5] hover:bg-[#1e4ab0] disabled:opacity-60 px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer whitespace-nowrap"
-                              >
-                                {isLoadingAddOns ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                                ) : (
-                                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                                )}
-                                <span>
-                                  {isLoadingAddOns
-                                    ? 'Generating…'
-                                    : 'Generate Add-Ons (NOT, Domain & Target Companies)'}
-                                </span>
-                              </button>
-                            </div>
-                            {addOnsError && (
-                              <p className="text-[12.5px] text-red-600">{addOnsError}</p>
-                            )}
-                          </div>
-                        ) : (
-                          <>
-                            <div className="p-5">
-                              <CopyCodeBlock
-                                id="bd-not"
-                                title="5. NOT (Exclusions)"
-                                optionalTag="if needed"
-                                code={result.boxD.notExclusions}
-                                copiedKey={copiedKey}
-                                onCopy={(key, text) => void handleCopy(key, text)}
-                              />
-                            </div>
-                            <div className="p-5">
-                              <CopyCodeBlock
-                                id="bd-domain"
-                                title="6. Domain / Industry"
-                                optionalTag="if needed"
-                                code={result.boxD.domainIndustry}
-                                copiedKey={copiedKey}
-                                onCopy={(key, text) => void handleCopy(key, text)}
-                              />
-                            </div>
-                            <div className="p-5">
-                              <CopyCodeBlock
-                                id="bd-companies"
-                                title="7. Target Companies"
-                                optionalTag="if needed"
-                                code={result.boxD.targetCompanies}
-                                copiedKey={copiedKey}
-                                onCopy={(key, text) => void handleCopy(key, text)}
-                              />
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </section>
-                  </div>
-                </div>
+                ) : null}
               </div>
             )}
 
@@ -1212,12 +947,12 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                     (Curious how the core engine structured these?{' '}
                     <button
                       type="button"
-                      onClick={() => setShowBreakdown((v) => !v)}
+                      onClick={() => void handleToggleBreakdown()}
                       className="font-semibold text-[#2859c5] hover:underline cursor-pointer"
                     >
                       {showBreakdown
-                        ? 'Hide the Sourcing Breakdown Architect'
-                        : 'Review the Sourcing Breakdown Architect'}
+                        ? 'Hide the A & B context box'
+                        : 'Show the A & B context box'}
                     </button>
                     )
                   </p>
@@ -1239,70 +974,187 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                   id="list-1-title"
                   title="1. Title"
                   subtitle="Target job titles & realistic adjacent market equivalents"
-                  code={result.boxD.title}
+                  code={displayBoxD?.title ?? result.boxD.title}
                   copiedKey={copiedKey}
                   onCopy={(key, text) => void handleCopy(key, text)}
                 />
               </section>
 
-              {/* 2. Context Words */}
+              {/* 2. MUST HAVE */}
               <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6">
                 <CopyCodeBlock
-                  id="list-2-context"
-                  title="2. Context Words"
-                  subtitle="Lifecycle, pre/post-sales motion & stakeholder alignment keywords"
-                  code={result.boxD.contextWords}
+                  id="list-2-must-have"
+                  title="2. MUST HAVE"
+                  subtitle="Gatekeeper filter — technical role/tool/terms required or the CV gets rejected (distinct pillars joined with AND)"
+                  code={
+                    displayBoxD?.primarySkills.clusterA ??
+                    result.boxD.primarySkills.clusterA
+                  }
+                  emptyNote="No isolated gatekeeper term extracted — review Primary Skills below."
                   copiedKey={copiedKey}
                   onCopy={(key, text) => void handleCopy(key, text)}
                 />
               </section>
 
-              {/* 3. Primary Skill */}
-              <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6 space-y-5">
-                <div>
-                  <h2 className="text-[15px] font-bold text-[#131b2e]">
-                    3. Primary Skill (Supply/Demand Boolean Clusters)
-                  </h2>
-                  <p className="text-[12.5px] text-slate-500 mt-0.5">
-                    Start with Cluster A, then add Cluster B &amp; Cluster C depending on candidate supply
-                  </p>
-                </div>
-
+              {/* 3. Primary Skills */}
+              <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6">
                 <CopyCodeBlock
-                  id="list-3-cluster-a"
-                  title="[Cluster A - Core Domain Anchor (Always Keep)]"
-                  code={result.boxD.primarySkills.clusterA}
-                  copiedKey={copiedKey}
-                  onCopy={(key, text) => void handleCopy(key, text)}
-                />
-
-                <CopyCodeBlock
-                  id="list-3-cluster-b"
-                  title="[Cluster B - Architecture & Foundations (Toggle 1)]"
-                  code={result.boxD.primarySkills.clusterB}
-                  copiedKey={copiedKey}
-                  onCopy={(key, text) => void handleCopy(key, text)}
-                />
-
-                <CopyCodeBlock
-                  id="list-3-cluster-c"
-                  title="[Cluster C - Hands-On Tools & Languages (Toggle 2)]"
-                  code={result.boxD.primarySkills.clusterC}
+                  id="list-3-primary"
+                  title="3. Primary Skills"
+                  subtitle="Core required hands-on skills, languages, frameworks, and libraries for the role"
+                  code={
+                    displayBoxD?.primarySkills.clusterC ??
+                    result.boxD.primarySkills.clusterC
+                  }
+                  emptyNote="No additional Primary Skills extracted."
                   copiedKey={copiedKey}
                   onCopy={(key, text) => void handleCopy(key, text)}
                 />
               </section>
 
-              {/* 4. Secondary Skill */}
+              {/* 4. Secondary Skills */}
               <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6">
                 <CopyCodeBlock
                   id="list-4-secondary"
-                  title="4. Secondary Skill"
-                  subtitle="Nice-to-have differentiators, vendor ecosystems & methodology bonuses"
-                  code={result.boxD.secondarySkill}
+                  title="4. Secondary Skills"
+                  subtitle="Good-to-have / preferred bonus skills — tools and methodologies are separated with AND"
+                  code={displayBoxD?.secondarySkill ?? result.boxD.secondarySkill}
+                  emptyNote="No preferred secondary skills specified in this JD."
                   copiedKey={copiedKey}
                   onCopy={(key, text) => void handleCopy(key, text)}
                 />
+              </section>
+
+              {/* 5. Additional Tools / Resources */}
+              <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6">
+                <CopyCodeBlock
+                  id="list-5-tools"
+                  title="5. Additional Tools / Resources"
+                  subtitle="Supporting & workplace tools used day to day (e.g., MS Teams, Outlook, Jira, Confluence, Git)"
+                  code={
+                    displayBoxD?.primarySkills.clusterB ??
+                    result.boxD.primarySkills.clusterB
+                  }
+                  emptyNote="No supporting or workplace tools mentioned in this JD."
+                  copiedKey={copiedKey}
+                  onCopy={(key, text) => void handleCopy(key, text)}
+                />
+              </section>
+
+              {/* 6. JD Context */}
+              <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-[15px] font-bold text-[#131b2e] leading-snug">
+                      6. JD Context
+                    </h3>
+                    <p className="text-[12.5px] text-slate-500 mt-0.5">
+                      Top 3 points — what the interview panel is looking for
+                    </p>
+                  </div>
+                  {(result.boxC.jdContext?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(
+                          'list-6-context',
+                          (result.boxC.jdContext ?? []).map((p) => `• ${p}`).join('\n')
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-[7px] border border-slate-200 hover:bg-slate-50 px-2.5 py-1.5 text-[12px] font-medium text-slate-700 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      {copiedKey === 'list-6-context' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {result.boxC.jdContext && result.boxC.jdContext.length > 0 ? (
+                  <ul className="rounded-[9px] border border-slate-200/85 bg-slate-50/70 px-4 py-3 space-y-1.5 text-[13px] leading-[1.55] text-[#131b2e] list-disc list-inside">
+                    {result.boxC.jdContext.map((point, idx) => (
+                      <li key={`jd-context-${idx}`}>{point}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="rounded-[9px] border border-slate-200/70 bg-slate-50/50 px-3.5 py-2.5 text-[12.5px] text-slate-500">
+                    Run a fresh JD analysis to populate the top 3 interview panel points.
+                  </p>
+                )}
+              </section>
+
+              {/* 7. Recruiter Notes */}
+              <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-[15px] font-bold text-[#131b2e] leading-snug">
+                      7. Recruiter Notes
+                    </h3>
+                    <p className="text-[12.5px] text-slate-500 mt-0.5">
+                      Top 3 core resume checks (certifications, deep ownership &amp; subtle deal-breakers — not generic years or education)
+                    </p>
+                  </div>
+                  {(result.boxC.recruiterNotes?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(
+                          'list-7-notes',
+                          (result.boxC.recruiterNotes ?? []).map((n) => `• ${n}`).join('\n')
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-[7px] border border-slate-200 hover:bg-slate-50 px-2.5 py-1.5 text-[12px] font-medium text-slate-700 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      {copiedKey === 'list-7-notes' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {result.boxC.recruiterNotes && result.boxC.recruiterNotes.length > 0 ? (
+                  <ul className="rounded-[9px] border border-slate-200/85 bg-slate-50/70 px-4 py-3 space-y-1.5 text-[13px] leading-[1.55] text-[#131b2e] list-disc list-inside">
+                    {result.boxC.recruiterNotes.map((note, idx) => (
+                      <li key={`note-${idx}`}>{note}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="rounded-[9px] border border-slate-200/70 bg-slate-50/50 px-3.5 py-2.5 text-[12.5px] text-slate-600 space-y-1">
+                    {result.boxC.experienceLevel && (
+                      <p>
+                        <span className="font-semibold text-[#131b2e]">Experience:</span>{' '}
+                        {result.boxC.experienceLevel}
+                      </p>
+                    )}
+                    {result.boxC.location && (
+                      <p>
+                        <span className="font-semibold text-[#131b2e]">Location / Work Mode:</span>{' '}
+                        {result.boxC.location}
+                      </p>
+                    )}
+                    {!result.boxC.experienceLevel && !result.boxC.location && (
+                      <p className="text-slate-500">
+                        Run a fresh JD analysis to populate detailed Recruiter Notes.
+                      </p>
+                    )}
+                  </div>
+                )}
               </section>
 
               {!result.addOnsLoaded ? (
@@ -1311,14 +1163,14 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-[15px] font-bold text-[#131b2e]">
-                          5. NOT (Exclusions) · 6. Domain / Industry · 7. Target Companies
+                          Domain / Industry · Target Companies
                         </h3>
                         <span className="text-[12px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 rounded-[5px] px-2 py-0.5">
                           if needed
                         </span>
                       </div>
                       <p className="text-[12.5px] text-slate-500">
-                        Optional add-on blocks—kept on demand so Sections 1–4 load fast.
+                        Optional add-on blocks—kept on demand so Sections 1–7 load fast.
                         {result.hiringCompany
                           ? ` Automatically excludes ${result.hiringCompany} from Target Companies.`
                           : ''}
@@ -1339,7 +1191,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                       <span>
                         {isLoadingAddOns
                           ? 'Generating Add-Ons…'
-                          : 'Generate Add-Ons (NOT, Domain & Target Companies)'}
+                          : 'Generate Add-Ons (Domain & Target Companies)'}
                       </span>
                     </button>
                   </div>
@@ -1355,47 +1207,73 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                 </section>
               ) : (
                 <>
-                  {/* 5. NOT (Exclusions) — if needed */}
+                  {/* Domain / Industry — if needed */}
                   <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6">
                     <CopyCodeBlock
-                      id="list-5-not"
-                      title="5. NOT (Exclusions)"
+                      id="list-5-domain"
+                      title="Domain / Industry"
                       optionalTag="if needed"
-                      subtitle="Note: Use only if needed to filter out noise titles, junior/intern profiles, or pure non-technical sales roles."
-                      code={result.boxD.notExclusions}
+                      subtitle="Business sector/industry keywords only (e.g., Fintech, financial*, Healthcare) — tech stacks and generic IT terms are excluded."
+                      code={displayBoxD?.domainIndustry ?? result.boxD.domainIndustry}
+                      emptyNote="No business industry filter needed — this role looks industry-agnostic."
                       copiedKey={copiedKey}
                       onCopy={(key, text) => void handleCopy(key, text)}
                     />
                   </section>
 
-                  {/* 6. Domain / Industry — if needed */}
-                  <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6">
-                    <CopyCodeBlock
-                      id="list-6-domain"
-                      title="6. Domain / Industry"
-                      optionalTag="if needed"
-                      subtitle="Note: Use only if needed when matching candidates from specific industry verticals or business models is mandatory."
-                      code={result.boxD.domainIndustry}
-                      copiedKey={copiedKey}
-                      onCopy={(key, text) => void handleCopy(key, text)}
-                    />
-                  </section>
+                  {/* Target Companies — Primary & Secondary */}
+                  <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6 space-y-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-[15.5px] font-bold tracking-[-0.015em] text-[#131b2e]">
+                          Target Companies
+                        </h3>
+                        <span className="text-[11.5px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 rounded-[5px] px-2 py-0.5">
+                          if needed
+                        </span>
+                      </div>
+                      <p className="text-[12.5px] text-slate-500">
+                        {result.hiringCompany
+                          ? `India-first peer pool split into Primary (left) and Secondary (right), excluding ${result.hiringCompany}.`
+                          : 'India-first peer pool split into Primary (left) and Secondary (right).'}
+                      </p>
+                    </div>
 
-                  {/* 7. Target Companies — if needed */}
-                  <section className="rounded-[12px] border border-slate-200/90 bg-white p-5 sm:p-6">
-                    <CopyCodeBlock
-                      id="list-7-companies"
-                      title="7. Target Companies"
-                      optionalTag="if needed"
-                      subtitle={
-                        result.hiringCompany
-                          ? `Note: Use only if needed to narrow outreach to peer or ecosystem firms (excluding ${result.hiringCompany}).`
-                          : 'Note: Use only if needed to narrow outreach to Tier-1 peer, competitor, or ecosystem firms.'
-                      }
-                      code={result.boxD.targetCompanies}
-                      copiedKey={copiedKey}
-                      onCopy={(key, text) => void handleCopy(key, text)}
-                    />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Primary (left) */}
+                      <div className="rounded-[10px] border border-slate-200/90 bg-slate-50/40 p-4 flex flex-col">
+                        <CopyCodeBlock
+                          id="list-6-companies-primary"
+                          title="Primary"
+                          subtitle="Direct peers and exact-domain competitors."
+                          code={
+                            displayBoxD?.targetCompaniesPrimary ??
+                            result.boxD.targetCompaniesPrimary ??
+                            ''
+                          }
+                          emptyNote="No primary target companies suggested for this JD."
+                          copiedKey={copiedKey}
+                          onCopy={(key, text) => void handleCopy(key, text)}
+                        />
+                      </div>
+
+                      {/* Secondary (right) */}
+                      <div className="rounded-[10px] border border-slate-200/90 bg-slate-50/40 p-4 flex flex-col">
+                        <CopyCodeBlock
+                          id="list-6-companies-secondary"
+                          title="Secondary"
+                          subtitle="Adjacent peers to widen your search pool."
+                          code={
+                            displayBoxD?.targetCompaniesSecondary ??
+                            result.boxD.targetCompaniesSecondary ??
+                            ''
+                          }
+                          emptyNote="No secondary target companies suggested for this JD."
+                          copiedKey={copiedKey}
+                          onCopy={(key, text) => void handleCopy(key, text)}
+                        />
+                      </div>
+                    </div>
                   </section>
                 </>
               )}

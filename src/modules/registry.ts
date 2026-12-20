@@ -4,6 +4,7 @@ import { JdToCvMatcherModule } from './JdToCvMatcherModule';
 import { MobileContactsSyncModule } from './MobileContactsSyncModule';
 import { OfficialEmailOutreachModule } from './OfficialEmailOutreachModule';
 import { SimplifiedJdModule } from './SimplifiedJdModule';
+import { StorageModule } from './StorageModule';
 import type { ModuleDefinition, ModuleId } from './types';
 import { WhatsAppOutreachModule } from './WhatsAppOutreachModule';
 import { XRaySearchModule } from './XRaySearchModule';
@@ -77,6 +78,14 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     status: 'active',
     accentTone: 'bg-sky-50 text-[#2859c5]',
     component: OfficialEmailOutreachModule,
+  },
+  {
+    id: 'storage',
+    order: 9,
+    title: 'Storage',
+    status: 'active',
+    accentTone: 'bg-amber-50 text-amber-600',
+    component: StorageModule,
   },
 ];
 

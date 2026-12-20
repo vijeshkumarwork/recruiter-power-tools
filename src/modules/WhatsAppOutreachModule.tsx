@@ -58,13 +58,56 @@ import {
 import type { ModuleViewProps } from './types';
 
 const STORAGE_CONTACTS_KEY = 'rp_wa_outreach_contacts_v1';
+const STORAGE_HANDOFF_PASTE_KEY = 'rp_wa_outreach_handoff_paste_v1';
 const STORAGE_DRAFT_KEY = 'rp_wa_outreach_draft_v1';
 const STORAGE_DAILY_KEY = 'rp_wa_outreach_daily_v1';
 const STORAGE_STRIKES_KEY = 'rp_wa_outreach_strikes_v1';
 const STORAGE_DELIVERY_MODE_KEY = 'rp_wa_delivery_mode_v1';
 
-const DEFAULT_TEMPLATE =
-  'Hi {FirstName}, {hope you are having a great week|quick message}. {We are hiring for|I am reaching out regarding} a role that matches your background. Would you be {open to a quick chat|available for a 5-minute call} this week?';
+function readStoredWhatsAppContacts(): {
+  validContacts: ParsedContactCandidate[];
+  invalidContacts: ParsedContactCandidate[];
+} {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_CONTACTS_KEY);
+    if (!raw) return { validContacts: [], invalidContacts: [] };
+    const parsed = JSON.parse(raw) as {
+      validContacts?: ParsedContactCandidate[];
+      invalidContacts?: ParsedContactCandidate[];
+    };
+    return {
+      validContacts: Array.isArray(parsed.validContacts) ? parsed.validContacts : [],
+      invalidContacts: Array.isArray(parsed.invalidContacts) ? parsed.invalidContacts : [],
+    };
+  } catch {
+    return { validContacts: [], invalidContacts: [] };
+  }
+}
+
+function consumeWhatsAppHandoffPaste(): string {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_HANDOFF_PASTE_KEY);
+    if (!raw) return '';
+    sessionStorage.removeItem(STORAGE_HANDOFF_PASTE_KEY);
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+const DEFAULT_TEMPLATE = 'Hi {FirstName},\n';
+
+function readStoredMessageDraft(): string {
+  try {
+    const saved = sessionStorage.getItem(STORAGE_DRAFT_KEY);
+    if (!saved || saved.includes('hope you are having a great week|quick message')) {
+      return DEFAULT_TEMPLATE;
+    }
+    return saved;
+  } catch {
+    return DEFAULT_TEMPLATE;
+  }
+}
 
 function readStoredDeliveryMode(): WhatsAppDeliveryMode {
   try {
@@ -128,20 +171,34 @@ function formatClockSeconds(totalSec: number): string {
 }
 
 export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
+  // Read sessionStorage synchronously so mount persistence effects never overwrite saved/handed-off contacts
+  const [initialContacts] = useState(() => readStoredWhatsAppContacts());
+  const [initialHandoffPaste] = useState(() => consumeWhatsAppHandoffPaste());
+
   // Contacts & Input
-  const [rawPasteText, setRawPasteText] = useState('');
+  const [rawPasteText, setRawPasteText] = useState(() => initialHandoffPaste);
   const [isParsingFiles, setIsParsingFiles] = useState(false);
-  const [parseFeedback, setParseFeedback] = useState<string | null>(null);
-  const [validContacts, setValidContacts] = useState<ParsedContactCandidate[]>([]);
-  const [invalidContacts, setInvalidContacts] = useState<ParsedContactCandidate[]>([]);
-  const [showCandidateList, setShowCandidateList] = useState(false);
+  const [parseFeedback, setParseFeedback] = useState<string | null>(() =>
+    initialHandoffPaste && initialContacts.validContacts.length > 0
+      ? `Loaded ${initialContacts.validContacts.length} shortlisted candidate(s) from JD to CV Matcher.`
+      : null
+  );
+  const [validContacts, setValidContacts] = useState<ParsedContactCandidate[]>(
+    () => initialContacts.validContacts
+  );
+  const [invalidContacts, setInvalidContacts] = useState<ParsedContactCandidate[]>(
+    () => initialContacts.invalidContacts
+  );
+  const [showCandidateList, setShowCandidateList] = useState<boolean>(
+    () => Boolean(initialHandoffPaste) && initialContacts.validContacts.length > 0
+  );
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Message & Automatic Red-Flag Compliance
-  const [messageDraft, setMessageDraft] = useState(DEFAULT_TEMPLATE);
+  const [messageDraft, setMessageDraft] = useState<string>(() => readStoredMessageDraft());
   const [autoCompliance, setAutoCompliance] = useState<ComplianceResult>(() =>
-    checkMessageCompliance(DEFAULT_TEMPLATE)
+    checkMessageCompliance(readStoredMessageDraft())
   );
   const [severeStrikes, setSevereStrikes] = useState<number>(() => readStoredStrikes());
   const [whatsappWindowOpened, setWhatsappWindowOpened] = useState(false);
@@ -199,24 +256,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
   const apiKillRef = useRef(false);
   const apiAbortRef = useRef<AbortController | null>(null);
 
-  // Restore contacts & draft cleanly
-  useEffect(() => {
-    try {
-      const savedContacts = sessionStorage.getItem(STORAGE_CONTACTS_KEY);
-      if (savedContacts) {
-        const parsed = JSON.parse(savedContacts) as {
-          validContacts?: ParsedContactCandidate[];
-          invalidContacts?: ParsedContactCandidate[];
-        };
-        if (Array.isArray(parsed.validContacts)) setValidContacts(parsed.validContacts);
-        if (Array.isArray(parsed.invalidContacts)) setInvalidContacts(parsed.invalidContacts);
-      }
-      const savedDraft = sessionStorage.getItem(STORAGE_DRAFT_KEY);
-      if (savedDraft) setMessageDraft(savedDraft);
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
+  // Contacts & draft are hydrated synchronously above; persist updates directly.
 
   useEffect(() => {
     try {

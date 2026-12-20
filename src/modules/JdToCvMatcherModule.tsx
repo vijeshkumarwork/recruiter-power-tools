@@ -1,19 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   ChevronUp,
   Download,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
+  FolderPlus,
   Loader2,
+  Mail,
+  MessageSquare,
   RotateCcw,
+  Send,
+  Smartphone,
   Sparkles,
   UploadCloud,
   Users,
   X,
 } from 'lucide-react';
+import { auth } from '../lib/firebase';
+import {
+  buildResumeFileLookup,
+  downloadShortlistZipPackage,
+  downloadSingleCandidateResume,
+  ensureShortlistFolder,
+  getCandidateSelectionKey,
+  handoffCandidatesToEmailOutreach,
+  handoffCandidatesToMobileContactsSync,
+  handoffCandidatesToWhatsAppOutreach,
+  sanitizeSlug,
+  saveCandidatesToStorageFolder,
+  SHORTLIST_STATUSES,
+  type ShortlistStatus,
+} from '../lib/shortlistActions';
 import { readRecentSimplifiedJdText } from '../lib/sourcingBridge';
+import {
+  loadUserStorageWorkspace,
+  type StorageFolder,
+} from '../lib/workspaceStorageVault';
 import type { ModuleViewProps } from './types';
 
 interface EvaluatedCandidate {
@@ -120,90 +146,201 @@ function scoreTone(score: number): string {
   return 'text-slate-700 bg-slate-100 border-slate-200';
 }
 
-function CandidateRowsTable({ rows }: { rows: EvaluatedCandidate[] }) {
+function buildFolderDepthOptions(folders: StorageFolder[]): Array<{ id: string; label: string }> {
+  const byParent = new Map<string, StorageFolder[]>();
+  const validIds = new Set(folders.map((f) => f.id));
+  for (const f of folders) {
+    const key = f.parentId && validIds.has(f.parentId) ? f.parentId : '';
+    const list = byParent.get(key) ?? [];
+    list.push(f);
+    byParent.set(key, list);
+  }
+  const options: Array<{ id: string; label: string }> = [];
+  const walk = (parentId: string, depth: number) => {
+    const children = (byParent.get(parentId) ?? []).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    );
+    for (const child of children) {
+      options.push({
+        id: child.id,
+        label: `${depth > 0 ? `${'  '.repeat(depth)}└ ` : ''}${child.name}`,
+      });
+      walk(child.id, depth + 1);
+    }
+  };
+  walk('', 0);
+  return options;
+}
+
+function buildFilteredWorkbookPayload(
+  base: TriageBatchResponse,
+  selected: EvaluatedCandidate[]
+): TriageBatchResponse {
+  const sorted = [...selected].sort((a, b) => a.rank - b.rank);
+  return {
+    ...base,
+    top25: sorted,
+    secondBatch: [],
+    qualifiedCount: sorted.length,
+    top25Count: sorted.length,
+  };
+}
+
+function CandidateRowsTable({
+  rows,
+  selectedKeys,
+  savedFolderByKey,
+  onToggleOne,
+  onToggleMany,
+  onDownloadOne,
+}: {
+  rows: EvaluatedCandidate[];
+  selectedKeys: Set<string>;
+  savedFolderByKey: Record<string, string>;
+  onToggleOne: (key: string) => void;
+  onToggleMany: (keys: string[], shouldSelect: boolean) => void;
+  onDownloadOne: (cand: EvaluatedCandidate) => void;
+}) {
+  const rowKeys = useMemo(() => rows.map((r) => getCandidateSelectionKey(r)), [rows]);
+  const allChecked = rowKeys.length > 0 && rowKeys.every((k) => selectedKeys.has(k));
+
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left border-collapse">
         <thead>
           <tr className="border-b border-slate-200 bg-slate-50/80 text-[11.5px] font-bold uppercase tracking-[0.04em] text-slate-500">
-            <th className="py-3 pl-5 pr-4 w-[28%] min-w-[230px]">Candidate</th>
-            <th className="py-3 px-4 w-[11%] min-w-[96px]">Score</th>
-            <th className="py-3 pl-4 pr-5 w-[61%] min-w-[340px]">Clarity Breakdown</th>
+            <th className="py-3 pl-4 pr-2 w-10">
+              <input
+                type="checkbox"
+                checked={allChecked}
+                onChange={(e) => onToggleMany(rowKeys, e.target.checked)}
+                aria-label="Select all rows in this table"
+                className="w-4 h-4 rounded border-slate-300 text-[#2859c5] focus:ring-[#2859c5]/30 cursor-pointer accent-[#2859c5]"
+              />
+            </th>
+            <th className="py-3 pl-1 pr-4 w-[27%] min-w-[225px]">Candidate</th>
+            <th className="py-3 px-4 w-[10%] min-w-[92px]">Score</th>
+            <th className="py-3 pl-4 pr-4 w-[58%] min-w-[330px]">Clarity Breakdown</th>
+            <th className="py-3 pr-4 w-11 text-right" aria-label="Download" />
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
-          {rows.map((cand) => (
-            <tr key={`${cand.rank}-${cand.filename}`} className="align-top hover:bg-slate-50/40">
-              {/* Column 1: Candidate */}
-              <td className="py-4 pl-5 pr-4 space-y-1.5">
-                <p className="text-[14.5px] font-bold text-[#131b2e] leading-snug">
-                  {cand.name}
-                </p>
-                <p className="text-[12.5px] text-slate-700 font-medium tabular-nums">
-                  {cand.phones[0] || 'Phone not found'}
-                </p>
-                <p className="text-[12px] text-slate-500 break-all">
-                  {cand.emails[0] || 'Email not found'}
-                </p>
+          {rows.map((cand) => {
+            const key = getCandidateSelectionKey(cand);
+            const isChecked = selectedKeys.has(key);
+            const savedFolder = savedFolderByKey[key];
 
-                <p className="text-[11.5px] text-slate-500 pt-0.5">
-                  {cand.is_third_party_payroll
-                    ? cand.end_client_if_payroll
-                      ? `${cand.end_client_if_payroll} (via ${cand.current_company})`
-                      : `${cand.current_company} (Payroll)`
-                    : cand.current_company}
-                  {cand.total_exp_years !== null ? ` · ${cand.total_exp_years} yrs` : ''}
-                  {cand.location ? ` · ${cand.location}` : ''}
-                </p>
+            return (
+              <tr
+                key={key}
+                className={`align-top transition-colors ${
+                  isChecked ? 'bg-[#eef4ff]' : 'hover:bg-slate-50/50'
+                }`}
+              >
+                {/* Checkbox */}
+                <td className="py-4 pl-4 pr-2">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => onToggleOne(key)}
+                    aria-label={`Select ${cand.name}`}
+                    className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[#2859c5] focus:ring-[#2859c5]/30 cursor-pointer accent-[#2859c5]"
+                  />
+                </td>
 
-                {cand.badges.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {cand.badges.map((badge) => (
-                      <span
-                        key={badge}
-                        className={`inline-block rounded-[5px] border px-2 py-0.5 text-[11px] font-semibold ${badgeTone(badge)}`}
-                      >
-                        {badge}
-                      </span>
-                    ))}
+                {/* Column 1: Candidate */}
+                <td className="py-4 pl-1 pr-4 space-y-1.5">
+                  <p className="text-[14.5px] font-bold text-[#131b2e] leading-snug">
+                    {cand.name}
+                  </p>
+                  <p className="text-[12.5px] text-slate-700 font-medium tabular-nums">
+                    {cand.phones[0] || 'Phone not found'}
+                  </p>
+                  <p className="text-[12px] text-slate-500 break-all">
+                    {cand.emails[0] || 'Email not found'}
+                  </p>
+
+                  <p className="text-[11.5px] text-slate-500 pt-0.5">
+                    {cand.is_third_party_payroll
+                      ? cand.end_client_if_payroll
+                        ? `${cand.end_client_if_payroll} (via ${cand.current_company})`
+                        : `${cand.current_company} (Payroll)`
+                      : cand.current_company}
+                    {cand.total_exp_years !== null ? ` · ${cand.total_exp_years} yrs` : ''}
+                    {cand.location ? ` · ${cand.location}` : ''}
+                  </p>
+
+                  {savedFolder && (
+                    <p className="text-[11.5px] font-medium text-emerald-700 inline-flex items-center gap-1 pt-0.5">
+                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Saved · {savedFolder}</span>
+                    </p>
+                  )}
+
+                  {cand.badges.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {cand.badges.map((badge) => (
+                        <span
+                          key={badge}
+                          className={`inline-block rounded-[5px] border px-2 py-0.5 text-[11px] font-semibold ${badgeTone(badge)}`}
+                        >
+                          {badge}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </td>
+
+                {/* Column 2: Score */}
+                <td className="py-4 px-4">
+                  <span
+                    className={`inline-flex items-center justify-center rounded-[8px] border px-3 py-1.5 text-[15px] font-bold tabular-nums ${scoreTone(cand.score)}`}
+                  >
+                    {cand.score}%
+                  </span>
+                </td>
+
+                {/* Column 3: Clarity Breakdown */}
+                <td className="py-4 pl-4 pr-4 space-y-2.5 text-[13px] leading-[1.55]">
+                  <div>
+                    <span className="font-bold text-[#131b2e]">Why It Matches: </span>
+                    <span className="text-slate-700">{cand.why_it_matches}</span>
                   </div>
-                )}
-              </td>
 
-              {/* Column 2: Score */}
-              <td className="py-4 px-4">
-                <span
-                  className={`inline-flex items-center justify-center rounded-[8px] border px-3 py-1.5 text-[15px] font-bold tabular-nums ${scoreTone(cand.score)}`}
-                >
-                  {cand.score}%
-                </span>
-              </td>
+                  <div>
+                    <span className="font-bold text-[#131b2e]">What to Check: </span>
+                    <ul className="mt-1 space-y-1 text-slate-600 list-disc pl-4">
+                      {cand.what_to_check.map((note, idx) => (
+                        <li key={idx}>{note}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </td>
 
-              {/* Column 3: Clarity Breakdown */}
-              <td className="py-4 pl-4 pr-5 space-y-2.5 text-[13px] leading-[1.55]">
-                <div>
-                  <span className="font-bold text-[#131b2e]">Why It Matches: </span>
-                  <span className="text-slate-700">{cand.why_it_matches}</span>
-                </div>
-
-                <div>
-                  <span className="font-bold text-[#131b2e]">What to Check: </span>
-                  <ul className="mt-1 space-y-1 text-slate-600 list-disc pl-4">
-                    {cand.what_to_check.map((note, idx) => (
-                      <li key={idx}>{note}</li>
-                    ))}
-                  </ul>
-                </div>
-              </td>
-            </tr>
-          ))}
+                {/* Single-row 1-by-1 download button */}
+                <td className="py-4 pr-4 text-right">
+                  <button
+                    type="button"
+                    title={`Download resume (${cand.name}_${Math.round(cand.score)})`}
+                    aria-label={`Download ${cand.name} resume`}
+                    onClick={() => onDownloadOne(cand)}
+                    className="w-8 h-8 rounded-full inline-flex items-center justify-center text-slate-400 hover:text-[#2859c5] hover:bg-blue-50 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
   );
 }
 
-export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
+export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
+  const { onNavigateModule } = props;
+
   const [jdText, setJdText] = useState('');
   const [recentJd] = useState(() => readRecentSimplifiedJdText());
   const [files, setFiles] = useState<File[]>([]);
@@ -211,11 +348,65 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
 
   const [isMatching, setIsMatching] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [isZipping, setIsZipping] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [snackbar, setSnackbar] = useState<{ message: string; showOpenStorage?: boolean } | null>(
+    null
+  );
+
   const [result, setResult] = useState<TriageBatchResponse | null>(null);
   const [secondBatchOpen, setSecondBatchOpen] = useState(false);
 
+  // Selection & Shortlist persistence
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [savedFolderByKey, setSavedFolderByKey] = useState<Record<string, string>>({});
+
+  // Floating bar popovers
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [outreachMenuOpen, setOutreachMenuOpen] = useState(false);
+
+  // Save to Storage Modal State
+  const [storageModalOpen, setStorageModalOpen] = useState(false);
+  const [storageLoadingFolders, setStorageLoadingFolders] = useState(false);
+  const [storageFolders, setStorageFolders] = useState<StorageFolder[]>([]);
+  const [storageMode, setStorageMode] = useState<'new' | 'existing'>('new');
+  const [existingFolderId, setExistingFolderId] = useState('');
+  const [parentFolderId, setParentFolderId] = useState('');
+  const [newFolderName, setNewFolderName] = useState('');
+  const [defaultStatus, setDefaultStatus] = useState<ShortlistStatus>('To Call');
+  const [isSavingToStorage, setIsSavingToStorage] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
+  const outreachMenuRef = useRef<HTMLDivElement | null>(null);
+  const snackbarTimerRef = useRef<number | null>(null);
+
+  const showSnackbar = useCallback((message: string, showOpenStorage = false) => {
+    setSnackbar({ message, showOpenStorage });
+    if (snackbarTimerRef.current) window.clearTimeout(snackbarTimerRef.current);
+    snackbarTimerRef.current = window.setTimeout(() => {
+      setSnackbar(null);
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (snackbarTimerRef.current) window.clearTimeout(snackbarTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const closeMenus = (event: MouseEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(event.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+      if (outreachMenuRef.current && !outreachMenuRef.current.contains(event.target as Node)) {
+        setOutreachMenuOpen(false);
+      }
+    };
+    window.addEventListener('click', closeMenus);
+    return () => window.removeEventListener('click', closeMenus);
+  }, []);
 
   useEffect(() => {
     try {
@@ -224,9 +415,13 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
         const parsed = JSON.parse(saved) as {
           jdText?: string;
           result?: TriageBatchResponse | null;
+          savedFolderByKey?: Record<string, string>;
         };
         if (typeof parsed.jdText === 'string') setJdText(parsed.jdText);
         if (parsed.result && parsed.result.jdCriteria) setResult(parsed.result);
+        if (parsed.savedFolderByKey && typeof parsed.savedFolderByKey === 'object') {
+          setSavedFolderByKey(parsed.savedFolderByKey);
+        }
       }
     } catch {
       // Ignore cache error
@@ -237,12 +432,28 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
     try {
       sessionStorage.setItem(
         MATCHER_CACHE_KEY,
-        JSON.stringify({ jdText, result })
+        JSON.stringify({ jdText, result, savedFolderByKey })
       );
     } catch {
       // Ignore cache error
     }
-  }, [jdText, result]);
+  }, [jdText, result, savedFolderByKey]);
+
+  const fileLookup = useMemo(() => buildResumeFileLookup(files), [files]);
+
+  const allCandidates = useMemo(() => {
+    if (!result) return [];
+    return [...result.top25, ...result.secondBatch];
+  }, [result]);
+
+  const selectedCandidates = useMemo(() => {
+    return allCandidates.filter((c) => selectedKeys.has(getCandidateSelectionKey(c)));
+  }, [allCandidates, selectedKeys]);
+
+  const defaultShortlistName = useMemo(() => {
+    const domain = result?.jdCriteria?.core_domain?.trim() || 'Candidates';
+    return `${domain} - Shortlist`.slice(0, 72);
+  }, [result]);
 
   const addFiles = useCallback((incoming: FileList | File[]) => {
     setError(null);
@@ -291,11 +502,43 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
     setResult(null);
     setError(null);
     setSecondBatchOpen(false);
+    setSelectedKeys(new Set());
+    setSavedFolderByKey({});
     try {
       sessionStorage.removeItem(MATCHER_CACHE_KEY);
     } catch {
       // Ignore cache error
     }
+  };
+
+  const handleToggleOne = useCallback((key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const handleToggleMany = useCallback((keys: string[], shouldSelect: boolean) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) {
+        if (shouldSelect) next.add(k);
+        else next.delete(k);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectTop25 = () => {
+    if (!result) return;
+    setSelectedKeys(new Set(result.top25.map((c) => getCandidateSelectionKey(c))));
+  };
+
+  const handleSelectAllQualified = () => {
+    if (!result) return;
+    setSelectedKeys(new Set(allCandidates.map((c) => getCandidateSelectionKey(c))));
   };
 
   const handleMatchCandidates = async () => {
@@ -311,6 +554,8 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
     setIsMatching(true);
     setError(null);
     setSecondBatchOpen(false);
+    setSelectedKeys(new Set());
+    setSavedFolderByKey({});
 
     try {
       const formData = new FormData();
@@ -362,15 +607,36 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
     }
   };
 
-  const handleExportExcel = async () => {
-    if (!result || isExporting) return;
-    setIsExporting(true);
-    setError(null);
+  const fetchExcelBlob = useCallback(async (payload: TriageBatchResponse): Promise<Blob | null> => {
     try {
       const response = await fetch('/api/cv-match/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ result }),
+        body: JSON.stringify({ result: payload }),
+      });
+      if (!response.ok) return null;
+      return await response.blob();
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const handleExportExcel = async (onlySelected = false) => {
+    if (!result || isExporting) return;
+    if (onlySelected && selectedCandidates.length === 0) return;
+
+    setIsExporting(true);
+    setDownloadMenuOpen(false);
+    setError(null);
+    try {
+      const payload = onlySelected
+        ? buildFilteredWorkbookPayload(result, selectedCandidates)
+        : result;
+
+      const response = await fetch('/api/cv-match/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ result: payload }),
       });
 
       if (!response.ok) {
@@ -397,17 +663,214 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
       const url = window.URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = 'JD_vs_Candidate_Triage_Consolidated.xlsx';
+      anchor.download = onlySelected
+        ? `${sanitizeSlug(defaultShortlistName)}-Summary.xlsx`
+        : 'JD_vs_Candidate_Triage_Consolidated.xlsx';
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
       window.URL.revokeObjectURL(url);
+      showSnackbar(
+        onlySelected
+          ? `Exported ${selectedCandidates.length} selected candidate(s) to Excel`
+          : 'Exported full results workbook'
+      );
     } catch {
       setError('Network error while exporting consolidated spreadsheet.');
     } finally {
       setIsExporting(false);
     }
   };
+
+  const handleDownloadOne = useCallback(
+    (cand: EvaluatedCandidate) => {
+      setError(null);
+      const outcome = downloadSingleCandidateResume(cand, fileLookup);
+      if (!outcome.ok) {
+        setError(outcome.error);
+        return;
+      }
+      showSnackbar(`Downloaded ${outcome.filename}`);
+    },
+    [fileLookup, showSnackbar]
+  );
+
+  const handleDownloadZip = async () => {
+    if (!result || selectedCandidates.length === 0 || isZipping) return;
+    setIsZipping(true);
+    setDownloadMenuOpen(false);
+    setError(null);
+    try {
+      const xlsxBlob = await fetchExcelBlob(
+        buildFilteredWorkbookPayload(result, selectedCandidates)
+      );
+      const outcome = await downloadShortlistZipPackage({
+        candidates: selectedCandidates,
+        fileLookup,
+        folderLabel: defaultShortlistName,
+        xlsxBlob,
+      });
+
+      if (outcome.missingResumes > 0 && outcome.includedResumes === 0) {
+        showSnackbar(
+          `Downloaded ${outcome.zipName} with summary sheet (re-drop PDFs/DOCX to include original files)`
+        );
+      } else if (outcome.missingResumes > 0) {
+        showSnackbar(
+          `Downloaded ${outcome.zipName} (${outcome.includedResumes} resume(s) + summary · ${outcome.missingResumes} original file(s) missing)`
+        );
+      } else {
+        showSnackbar(
+          `Downloaded ${outcome.zipName} (${outcome.includedResumes} resume(s) + summary)`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not build .zip package.');
+    } finally {
+      setIsZipping(false);
+    }
+  };
+
+  const openSaveToStorageModal = async () => {
+    if (selectedCandidates.length === 0) return;
+    setDownloadMenuOpen(false);
+    setOutreachMenuOpen(false);
+    setError(null);
+    setStorageModalOpen(true);
+    setNewFolderName((prev) => prev || defaultShortlistName);
+
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      setStorageFolders([]);
+      return;
+    }
+
+    setStorageLoadingFolders(true);
+    try {
+      const snapshot = await loadUserStorageWorkspace(uid);
+      setStorageFolders(snapshot.folders);
+      const shortlistsFolder = snapshot.folders.find(
+        (f) => f.parentId === '' && f.name.trim().toLowerCase() === 'shortlists'
+      );
+      if (shortlistsFolder) {
+        setParentFolderId(shortlistsFolder.id);
+      }
+      if (snapshot.folders.length > 0 && !existingFolderId) {
+        setExistingFolderId(snapshot.folders[0].id);
+      }
+    } catch {
+      setStorageFolders([]);
+    } finally {
+      setStorageLoadingFolders(false);
+    }
+  };
+
+  const handleConfirmSaveToStorage = async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      setError('Please sign in to save shortlisted candidates to Storage.');
+      return;
+    }
+    if (selectedCandidates.length === 0) return;
+
+    setIsSavingToStorage(true);
+    setError(null);
+    try {
+      const { folder, allFiles } = await ensureShortlistFolder({
+        uid,
+        existingFolderId: storageMode === 'existing' ? existingFolderId : undefined,
+        newFolderName: storageMode === 'new' ? newFolderName : undefined,
+        parentFolderId: storageMode === 'new' ? parentFolderId : '',
+      });
+
+      const outcome = await saveCandidatesToStorageFolder({
+        uid,
+        folder,
+        allFiles,
+        candidates: selectedCandidates,
+        fileLookup,
+        defaultStatus,
+        tagLabel: sanitizeSlug(folder.name, 'Shortlist'),
+      });
+
+      setSavedFolderByKey((prev) => {
+        const next = { ...prev };
+        for (const cand of selectedCandidates) {
+          next[getCandidateSelectionKey(cand)] = outcome.folderName;
+        }
+        return next;
+      });
+
+      setStorageModalOpen(false);
+      const parts: string[] = [];
+      if (outcome.savedCount > 0) {
+        parts.push(`Saved ${outcome.savedCount} to ${outcome.folderName}`);
+      }
+      if (outcome.skippedDuplicates.length > 0) {
+        parts.push(`Skipped ${outcome.skippedDuplicates.length} duplicate(s)`);
+      }
+      if (outcome.missingBinaryCount > 0 && outcome.savedCount > 0) {
+        parts.push(`${outcome.missingBinaryCount} saved as summary note only`);
+      }
+      showSnackbar(parts.join(' · ') || 'No new candidates to add', true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save shortlist to Storage.');
+    } finally {
+      setIsSavingToStorage(false);
+    }
+  };
+
+  const handleOutreachHandoff = (target: 'email-outreach' | 'whatsapp-outreach' | 'mobile-contacts-sync') => {
+    setOutreachMenuOpen(false);
+    if (selectedCandidates.length === 0) return;
+
+    if (target === 'email-outreach') {
+      const uid = auth.currentUser?.uid || 'anon';
+      const outcome = handoffCandidatesToEmailOutreach(selectedCandidates, uid);
+      if (outcome.count === 0) {
+        setError('None of the selected candidates have an email address.');
+        return;
+      }
+      showSnackbar(
+        `Loaded ${outcome.count} candidate(s) into Email Outreach${
+          outcome.skippedNoEmail > 0 ? ` (${outcome.skippedNoEmail} without email skipped)` : ''
+        }`
+      );
+      onNavigateModule?.('email-outreach');
+      return;
+    }
+
+    if (target === 'whatsapp-outreach') {
+      const outcome = handoffCandidatesToWhatsAppOutreach(selectedCandidates);
+      if (outcome.count === 0) {
+        setError('None of the selected candidates have a valid phone number.');
+        return;
+      }
+      showSnackbar(
+        `Loaded ${outcome.count} candidate(s) into WhatsApp Outreach${
+          outcome.skippedNoPhone > 0 ? ` (${outcome.skippedNoPhone} without phone skipped)` : ''
+        }`
+      );
+      onNavigateModule?.('whatsapp-outreach');
+      return;
+    }
+
+    const roleName = result?.jdCriteria?.core_domain || 'Shortlist';
+    const outcome = handoffCandidatesToMobileContactsSync(selectedCandidates, roleName, '');
+    if (outcome.count === 0) {
+      setError('None of the selected candidates have a valid phone number.');
+      return;
+    }
+    showSnackbar(
+      `Loaded ${outcome.count} candidate(s) into Mobile Contact Sync (${roleName})`
+    );
+    onNavigateModule?.('mobile-contacts-sync');
+  };
+
+  const storageFolderOptions = useMemo(
+    () => buildFolderDepthOptions(storageFolders),
+    [storageFolders]
+  );
 
   const totalBucketCount = useMemo(() => {
     if (!result) return 0;
@@ -465,7 +928,7 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
   }, [result, totalBucketCount]);
 
   return (
-    <div className="max-w-[1140px] mx-auto space-y-6 pb-8">
+    <div className={`max-w-[1140px] mx-auto space-y-6 ${selectedCandidates.length > 0 ? 'pb-24' : 'pb-8'}`}>
       {/* Input Workspace */}
       <section className="rounded-[14px] border border-slate-200/90 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -492,7 +955,7 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
             <button
               type="button"
               disabled={!result || isExporting}
-              onClick={() => void handleExportExcel()}
+              onClick={() => void handleExportExcel(false)}
               className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 px-3.5 py-2 text-[12.5px] font-semibold text-[#131b2e] cursor-pointer whitespace-nowrap"
             >
               {isExporting ? (
@@ -622,10 +1085,20 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
         {error && (
           <div
             role="alert"
-            className="rounded-[9px] border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] font-medium text-red-700 flex items-center gap-2"
+            className="rounded-[9px] border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] font-medium text-red-700 flex items-center justify-between gap-2"
           >
-            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{error}</span>
+            <span className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{error}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="text-red-500 hover:text-red-800 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
       </section>
@@ -650,7 +1123,6 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
               </div>
             </div>
 
-            {/* Horizontal segmented bar */}
             <div className="h-4 w-full rounded-[6px] overflow-hidden bg-slate-100 flex">
               {bucketItems.map(
                 (bucket) =>
@@ -665,7 +1137,6 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
               )}
             </div>
 
-            {/* 5 Bucket Counts */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               {bucketItems.map((bucket) => (
                 <div
@@ -737,13 +1208,13 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
                     Export all results to a consolidated spreadsheet?
                   </p>
                   <p className="text-[12.5px] text-slate-600">
-                    Downloads a 3-tab Excel workbook: Top 25% Shortlist, 2nd Batch Pool, and Batch Summary &amp; Filtered Log.
+                    Includes columns: Rank, Name, Phone, Email, Match %, Exp (Yrs), Location, Company / End-Client, Why It Matches, and What to Check.
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={isExporting}
-                  onClick={() => void handleExportExcel()}
+                  onClick={() => void handleExportExcel(false)}
                   className="inline-flex items-center justify-center gap-1.5 rounded-[8px] bg-[#2859c5] hover:bg-[#1e4ab0] disabled:opacity-60 px-4 py-2 text-[12.5px] font-semibold text-white cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   {isExporting ? (
@@ -757,18 +1228,52 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
 
               {/* 2. Top 25% Qualified Candidates Table */}
               <section className="rounded-[14px] border border-slate-200/90 bg-white overflow-hidden">
-                <div className="border-b border-slate-200/80 px-5 py-4 flex flex-wrap items-center justify-between gap-2 bg-white">
+                <div className="border-b border-slate-200/80 px-5 py-4 flex flex-wrap items-center justify-between gap-3 bg-white">
                   <div>
                     <h2 className="text-[16px] font-bold text-[#131b2e]">
                       Top 25% Shortlist ({result.top25.length} of {result.qualifiedCount} qualified)
                     </h2>
                     <p className="text-[12.5px] text-slate-500 mt-0.5">
-                      Call-ready priority queue dynamically sliced at the top 25% of evaluated candidates.
+                      Select candidates to download a .zip pack, save to a Storage folder, or send to outreach.
                     </p>
+                  </div>
+
+                  {/* Quick-select controls */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSelectTop25}
+                      className="h-8 px-3 rounded-[7px] border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-semibold text-[#131b2e] cursor-pointer whitespace-nowrap"
+                    >
+                      Select Top 25%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSelectAllQualified}
+                      className="h-8 px-3 rounded-[7px] border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-semibold text-[#131b2e] cursor-pointer whitespace-nowrap"
+                    >
+                      Select All ({allCandidates.length})
+                    </button>
+                    {selectedKeys.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedKeys(new Set())}
+                        className="h-8 px-2.5 rounded-[7px] text-[12px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <CandidateRowsTable rows={result.top25} />
+                <CandidateRowsTable
+                  rows={result.top25}
+                  selectedKeys={selectedKeys}
+                  savedFolderByKey={savedFolderByKey}
+                  onToggleOne={handleToggleOne}
+                  onToggleMany={handleToggleMany}
+                  onDownloadOne={handleDownloadOne}
+                />
               </section>
 
               {/* 3. 2nd Batch Drawer */}
@@ -800,12 +1305,351 @@ export function JdToCvMatcherModule(_props: Partial<ModuleViewProps>) {
 
                   {secondBatchOpen && (
                     <div className="border-t border-slate-200/80">
-                      <CandidateRowsTable rows={result.secondBatch} />
+                      <CandidateRowsTable
+                        rows={result.secondBatch}
+                        selectedKeys={selectedKeys}
+                        savedFolderByKey={savedFolderByKey}
+                        onToggleOne={handleToggleOne}
+                        onToggleMany={handleToggleMany}
+                        onDownloadOne={handleDownloadOne}
+                      />
                     </div>
                   )}
                 </section>
               )}
             </>
+          )}
+        </div>
+      )}
+
+      {/* Slim Sticky Floating Action Bar (visible only when 1+ candidates selected) */}
+      {selectedCandidates.length > 0 && (
+        <div
+          role="region"
+          aria-label="Selected candidate actions"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[#202124] text-white shadow-2xl px-3 sm:px-4 h-12 flex items-center gap-1.5 sm:gap-2.5 max-w-[95vw]"
+        >
+          <span className="text-[13px] font-semibold pl-1.5 pr-1 whitespace-nowrap tabular-nums">
+            {selectedCandidates.length} selected
+          </span>
+
+          <span className="h-5 w-px bg-white/20 shrink-0" aria-hidden="true" />
+
+          {/* Download Menu (.zip vs Excel Only) */}
+          <div className="relative" ref={downloadMenuRef}>
+            <button
+              type="button"
+              disabled={isZipping || isExporting}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOutreachMenuOpen(false);
+                setDownloadMenuOpen((prev) => !prev);
+              }}
+              className="h-8 px-3 rounded-full hover:bg-white/15 text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              {isZipping || isExporting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>Download</span>
+              <ChevronDown className="w-3 h-3 opacity-80" aria-hidden="true" />
+            </button>
+
+            {downloadMenuOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-full left-0 mb-2 w-60 rounded-[12px] bg-white text-[#202124] border border-slate-200 shadow-2xl py-1.5 text-[13px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadZip()}
+                  className="w-full px-3.5 py-2 text-left hover:bg-[#f1f3f4] flex items-start gap-2.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#1a73e8] mt-0.5 shrink-0" />
+                  <span>
+                    <span className="block font-medium">Download .zip Pack</span>
+                    <span className="block text-[11.5px] text-[#5f6368]">
+                      Renamed resumes + summary Excel
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportExcel(true)}
+                  className="w-full px-3.5 py-2 text-left hover:bg-[#f1f3f4] flex items-start gap-2.5 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                  <span>
+                    <span className="block font-medium">Excel Only (Selected)</span>
+                    <span className="block text-[11.5px] text-[#5f6368]">
+                      {selectedCandidates.length} selected row(s)
+                    </span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Save to Storage */}
+          <button
+            type="button"
+            onClick={() => void openSaveToStorageModal()}
+            className="h-8 px-3 rounded-full bg-[#1a73e8] hover:bg-[#1765cc] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Save to Storage</span>
+          </button>
+
+          {/* Outreach Handoff Menu */}
+          <div className="relative" ref={outreachMenuRef}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDownloadMenuOpen(false);
+                setOutreachMenuOpen((prev) => !prev);
+              }}
+              className="h-8 px-3 rounded-full hover:bg-white/15 text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Send className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Outreach</span>
+              <ChevronDown className="w-3 h-3 opacity-80" aria-hidden="true" />
+            </button>
+
+            {outreachMenuOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-full right-0 mb-2 w-60 rounded-[12px] bg-white text-[#202124] border border-slate-200 shadow-2xl py-1.5 text-[13px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleOutreachHandoff('email-outreach')}
+                  className="w-full px-3.5 py-2 text-left hover:bg-[#f1f3f4] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Mail className="w-4 h-4 text-[#2859c5] shrink-0" />
+                  <span>Send to Email Outreach</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOutreachHandoff('whatsapp-outreach')}
+                  className="w-full px-3.5 py-2 text-left hover:bg-[#f1f3f4] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <MessageSquare className="w-4 h-4 text-green-700 shrink-0" />
+                  <span>Send to WhatsApp Outreach</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOutreachHandoff('mobile-contacts-sync')}
+                  className="w-full px-3.5 py-2 text-left hover:bg-[#f1f3f4] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Smartphone className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span>Send to Mobile Contact Sync</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <span className="h-5 w-px bg-white/20 shrink-0 hidden sm:block" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={() => setSelectedKeys(new Set())}
+            aria-label="Clear selection"
+            title="Clear selection"
+            className="w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center text-white/80 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Save to Storage Folder Picker Modal */}
+      {storageModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
+          onClick={() => !isSavingToStorage && setStorageModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-[20px] bg-white shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-[17px] font-medium text-[#202124]">
+                  Save {selectedCandidates.length} candidate{selectedCandidates.length === 1 ? '' : 's'} to Storage
+                </h3>
+                <p className="text-[12.5px] text-[#5f6368] mt-0.5">
+                  Saves renamed resumes and updates Shortlist_Notes.md (duplicates skipped automatically).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSavingToStorage && setStorageModalOpen(false)}
+                aria-label="Close dialog"
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {storageLoadingFolders ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-[13px] text-[#5f6368]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#1a73e8]" />
+                <span>Loading folders...</span>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center gap-1 p-1 rounded-[10px] bg-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setStorageMode('new')}
+                    className={`flex-1 h-8 rounded-[7px] text-[12.5px] font-medium transition cursor-pointer ${
+                      storageMode === 'new'
+                        ? 'bg-white text-[#202124] shadow-xs'
+                        : 'text-[#5f6368] hover:text-[#202124]'
+                    }`}
+                  >
+                    New folder
+                  </button>
+                  <button
+                    type="button"
+                    disabled={storageFolders.length === 0}
+                    onClick={() => setStorageMode('existing')}
+                    className={`flex-1 h-8 rounded-[7px] text-[12.5px] font-medium transition cursor-pointer disabled:opacity-45 ${
+                      storageMode === 'existing'
+                        ? 'bg-white text-[#202124] shadow-xs'
+                        : 'text-[#5f6368] hover:text-[#202124]'
+                    }`}
+                  >
+                    Existing folder ({storageFolders.length})
+                  </button>
+                </div>
+
+                {storageMode === 'new' ? (
+                  <>
+                    <div>
+                      <label className="block text-[12px] font-medium text-[#5f6368] mb-1">
+                        Shortlist folder name
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={newFolderName}
+                        onChange={(e) => setNewFolderName(e.target.value)}
+                        placeholder="e.g., JAVA - Shortlist"
+                        autoFocus
+                        className="w-full h-10 px-3 rounded-[8px] border border-slate-300 focus:border-[#1a73e8] focus:ring-2 focus:ring-[#1a73e8]/20 focus:outline-none text-[13.5px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] font-medium text-[#5f6368] mb-1">
+                        Place inside
+                      </label>
+                      <select
+                        value={parentFolderId}
+                        onChange={(e) => setParentFolderId(e.target.value)}
+                        className="w-full h-10 px-3 rounded-[8px] border border-slate-300 bg-white focus:border-[#1a73e8] focus:outline-none text-[13px]"
+                      >
+                        <option value="">My files (top level)</option>
+                        {storageFolderOptions.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <label className="block text-[12px] font-medium text-[#5f6368] mb-1">
+                      Choose existing folder
+                    </label>
+                    <select
+                      value={existingFolderId}
+                      onChange={(e) => setExistingFolderId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-[8px] border border-slate-300 bg-white focus:border-[#1a73e8] focus:outline-none text-[13px]"
+                    >
+                      {storageFolderOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[12px] font-medium text-[#5f6368] mb-1">
+                    Initial candidate status (recorded in Shortlist_Notes.md)
+                  </label>
+                  <select
+                    value={defaultStatus}
+                    onChange={(e) => setDefaultStatus(e.target.value as ShortlistStatus)}
+                    className="w-full h-10 px-3 rounded-[8px] border border-slate-300 bg-white focus:border-[#1a73e8] focus:outline-none text-[13px]"
+                  >
+                    {SHORTLIST_STATUSES.map((status) => (
+                      <option key={status} value={status}>
+                        {status}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isSavingToStorage}
+                onClick={() => setStorageModalOpen(false)}
+                className="h-9 px-4 rounded-full text-[13px] font-medium text-[#5f6368] hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isSavingToStorage ||
+                  storageLoadingFolders ||
+                  (storageMode === 'new' ? !newFolderName.trim() : !existingFolderId)
+                }
+                onClick={() => void handleConfirmSaveToStorage()}
+                className="h-9 px-5 rounded-full bg-[#1a73e8] hover:bg-[#1765cc] text-white text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
+              >
+                {isSavingToStorage ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FolderPlus className="w-3.5 h-3.5" />
+                )}
+                <span>{isSavingToStorage ? 'Saving...' : 'Save shortlist'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Snackbar Notification */}
+      {snackbar && (
+        <div
+          role="status"
+          className={`fixed left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-[8px] bg-[#202124] text-white text-[13px] shadow-xl flex items-center gap-3 max-w-[92vw] ${
+            selectedCandidates.length > 0 ? 'bottom-20' : 'bottom-5'
+          }`}
+        >
+          <span>{snackbar.message}</span>
+          {snackbar.showOpenStorage && onNavigateModule && (
+            <button
+              type="button"
+              onClick={() => {
+                setSnackbar(null);
+                onNavigateModule('storage');
+              }}
+              className="text-[#8ab4f8] hover:text-[#aecbfa] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              Open Storage
+            </button>
           )}
         </div>
       )}

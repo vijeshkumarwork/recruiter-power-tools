@@ -93,7 +93,7 @@ export type JdStreamEvent =
 
 const rateWindowMap = new Map<string, number[]>();
 
-export function checkRateLimit(clientKey: string, maxRequests = 15, windowMs = 60_000): boolean {
+export function checkRateLimit(clientKey: string, maxRequests = 45, windowMs = 60_000): boolean {
   const now = Date.now();
   const existing = rateWindowMap.get(clientKey) ?? [];
   const recent = existing.filter((ts) => now - ts < windowMs);

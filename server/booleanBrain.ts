@@ -26,10 +26,14 @@ export interface BoxCBlueprint {
     handsOnTools: string[];
   };
   secondarySkills: string[];
+  jdContext?: string[];
+  recruiterNotes?: string[];
   addOns: {
     exclusions: string[];
     domainIndustry: string[];
     targetCompanies: string[];
+    targetCompaniesPrimary?: string[];
+    targetCompaniesSecondary?: string[];
   };
 }
 
@@ -45,6 +49,8 @@ export interface BoxDBooleanBlocks {
   notExclusions: string;
   domainIndustry: string;
   targetCompanies: string;
+  targetCompaniesPrimary?: string;
+  targetCompaniesSecondary?: string;
 }
 
 export interface BooleanArchitectOutput {
@@ -75,13 +81,18 @@ export interface BooleanAddOnsResult {
   exclusions: string[];
   domainIndustry: string[];
   targetCompanies: string[];
+  targetCompaniesPrimary: string[];
+  targetCompaniesSecondary: string[];
   notExclusions: string;
   domainIndustryBoolean: string;
   targetCompaniesBoolean: string;
+  targetCompaniesPrimaryBoolean: string;
+  targetCompaniesSecondaryBoolean: string;
 }
 
-const STREAM_TIMEOUT_MS = 40_000;
-const ADDONS_TIMEOUT_MS = 25_000;
+const STREAM_TIMEOUT_MS = 60_000;
+const ADDONS_PRIMARY_TIMEOUT_MS = 35_000;
+const ADDONS_FALLBACK_TIMEOUT_MS = 18_000;
 
 const GENERIC_UMBRELLA_TERMS = new Set([
   'ai',
@@ -92,49 +103,169 @@ const GENERIC_UMBRELLA_TERMS = new Set([
   'software development',
   'information technology',
   'it',
+  'it services',
   'technology',
   'engineering',
   'computer science',
   'data science',
 ]);
 
-const SYSTEM_PROMPT = `You are a Senior Technical Talent Sourcing Architect.
-The Job Description is pre-split into numbered blocks ([1], [2], ...). Do NOT repeat or echo original JD text.
+const SYSTEM_PROMPT = `You are a Principal Technical Recruiter and Sourcing Architect.
+Read the FULL Job Description (JD) once and turn it into practical, resume-accurate sourcing output for recruiters hiring in India (unless the JD specifies another region). Never parrot HR fluff.
+The JD is pre-split into numbered blocks ([1], [2], ...). Read ALL blocks together holistically to resolve conflicts before emitting the final blueprint.
 
 Output NDJSON (Newline-Delimited JSON): strictly ONE valid single-line JSON object per line, with NO markdown code fences and NO extra commentary.
 
-1. Emit one line for EACH block [1..N] in exact order:
+1. Emit one line for EACH block [1..N] in exact order (powers the A & B Context Box):
 {"type":"row","blockNumber":1,"context":"Concise technical or hiring expectation (max 18 words, no HR buzzwords).","primarySkills":["Required skills, titles, tools, or acronyms in this block"],"secondarySkills":["Preferred or nice-to-have skills/tools in this block"]}
+- Classification Rule: If a block is under "Preferred / Good to Have / Nice to Have", put its skills in secondarySkills UNLESS that same skill is required elsewhere in the JD (Must-Have Always Wins).
 
-Classification Rule for Stage 1 rows:
-- If a block has a "Skills Preferred", "Good to Have", "Nice to Have", or "Preferred Experience" header/context, put its skills strictly in secondarySkills (NEVER primarySkills).
+2. After all block lines, emit ONE final blueprint line consolidating the 7 recruiter sections (do NOT generate Domain or Target Companies here):
+{"type":"blueprint","roleLabel":"2-5 word role title","hiringCompany":"Hiring company name if stated in JD or empty string","location":"Exact location and work model or empty string","experienceLevel":"Experience years and seniority or empty string","titles":["5-8 realistic resume job titles and close market equivalents"],"mustHavePillars":[["Pillar 1 non-negotiable core terms"],["Optional Pillar 2 orthogonal core terms"]],"primarySkills":{"coreDomainAnchor":["Flat union of all non-negotiable MUST HAVE core terms"],"handsOnTools":["5-12 required hands-on languages, frameworks, libraries, and key variants"],"architectureFoundations":["3-10 supporting cloud, databases, infra, DevOps, query layers, or ecosystem tools"],"contextWords":["4-8 concrete technical workflow or architecture nouns for backward compatibility (no soft skills)"]},"secondarySkills":["0-10 genuine preferred/nice-to-have skills or methodologies"],"jdContext":["Bullet 1 (max 18 words): why team is hiring / what panel will grill on","Bullet 2 (max 18 words): key architecture, scale, or technical problem","Bullet 3 (max 18 words): core day-to-day deliverable"],"recruiterNotes":["Bullet 1 (max 18 words): hands-on ownership proof to verify on a CV","Bullet 2 (max 18 words): must-match soft filters kept out of Boolean (years, city, work mode, domain)","Bullet 3 (max 18 words): key trade-off or red flag to probe before calling"]}
 
-2. After all block lines, emit ONE final blueprint line consolidating Sections 1-4 (do NOT generate Exclusions, Domain, or Target Companies here):
-{"type":"blueprint","roleLabel":"2-5 word role title","hiringCompany":"Hiring company name if stated in JD or empty string","location":"Exact location and work model or empty string","experienceLevel":"Experience years and seniority or empty string","titles":["4-8 target and adjacent job titles"],"primarySkills":{"contextWords":["3-8 delivery, lifecycle, or stakeholder keywords"],"coreDomainAnchor":["2-5 specific domain differentiators from the JD"],"architectureFoundations":["2-6 system, API, data, or cloud terms"],"handsOnTools":["4-10 explicit and implied languages, frameworks, libraries, or tools"]},"secondarySkills":["3-10 preferred or nice-to-have skills/tools"]}
+NON-NEGOTIABLE RULES:
+1. Must-Have Always Wins: If a skill appears in both "Preferred / Good to Have" and "Required / Responsibilities / Scope", place it strictly in MUST HAVE or Primary Skills and REMOVE it from secondarySkills.
+2. Never use generic umbrella terms alone in MUST HAVE ("AI", "Artificial Intelligence", "ML", "Machine Learning", "Software Development", "Information Technology", "Engineering").
+3. Two-Pillar AND Rule (mustHavePillars): If the role demands two distinct core specialties (e.g., Graph Databases + GenAI/LLMs, or React + Node.js), split them into 2 inner arrays so they are joined with AND—never dumped into one flat OR list.
+4. Separate Soft Filters from Boolean: NEVER put years of experience, notice period, CTC, hybrid/onsite, city names, or degree rules inside titles or skill arrays—put those inside recruiterNotes instead.
+5. Translate HR slogans into real resume terms ("Talk to Data" -> "Text-to-SQL", "NL2SQL"; "Enterprise Knowledge Graph" -> "Knowledge Graph", "Ontology", "Data Lineage"); drop "End-to-end ownership", "Strong stakeholder skills", "Fast-paced environment".
+6. Stop-Token Guard: NEVER emit bare generic words alone ("API", "Data", "Cloud", "System", "Model", "Platform", "Database", "Engineer", "Developer"). Keep meaningful phrases intact ("REST API", "Graph Database").
+7. Emit clean canonical terms and common variants (NO Boolean operators AND/OR/NOT, NO quotes, NO parentheses, NO * wildcards—Naukri vs LinkedIn syntax is formatted automatically afterward): React / React.js / ReactJS, Node.js / NodeJS, Next.js / NextJS, Vue.js / VueJS, PostgreSQL / Postgres, MongoDB / Mongo, Kubernetes / K8s, GraphQL / GQL, Spring Boot / SpringBoot, CI/CD / CICD, LLM / LLMs, Graph Database / Graph Databases / GraphDB, Knowledge Graph / Knowledge Graphs, Vector Database / Vector Databases / VectorDB, GraphRAG / Graph RAG, Text-to-SQL / NL2SQL.
+8. jdContext MUST contain EXACTLY 3 crisp plain-English points (max 18 words each) describing what the interview panel is actually looking for.
+9. recruiterNotes MUST contain EXACTLY 3 concrete plain-English points (max 18 words each) describing what the recruiter must verify on a resume before calling.
+10. Every line must be valid standalone JSON ending with \\n.`;
 
-Strict Rules:
-- Never use Boolean operators (AND, OR, NOT), quotes, or parentheses inside any value.
-- Never put location, work model, or years of experience inside skill or title arrays.
-- coreDomainAnchor MUST contain specific domain differentiators from the JD (e.g., Generative AI, GenAI, Agentic AI, Large Language Models), NEVER generic umbrella terms alone (Artificial Intelligence, Machine Learning).
-- handsOnTools MUST include both explicit tools and strongly implied ecosystem frameworks/libraries (e.g., LangGraph, CrewAI, AutoGen, LangChain, FastAPI, Vector Databases when LLM/Agentic/RAG is in scope).
-- Every line must be valid standalone JSON ending with \\n.`;
+const ADDONS_SYSTEM_PROMPT = `You are a Principal Technical Recruiter and Sourcing Architect.
+Generate ONLY the 2 optional sourcing Add-Ons for this role as valid JSON:
+- domainIndustry: 0-5 real business sectors ONLY (e.g., Fintech, financial*, payments, banking, NBFC, insurtech, Healthcare, Pharma, Life Sciences, Ecommerce, Retail, Telecom, Logistics, EdTech, Cybersecurity, SaaS, Automotive, Manufacturing, Energy, Real Estate, Travel, Hospitality).
+  - STRICTLY FORBIDDEN (technologies, architectures, databases, and generic IT labels are NOT industries): "graph database", "semantic web", "knowledge graph", "vector database", "ontology", "RDF", "SPARQL", "microservices", "distributed systems", "cloud computing", "machine learning", "deep learning", "NLP", "generative AI", "big data", "data engineering", "data science", "API", "DevOps", "Information Technology", "IT", "Software Development", "Software Engineering", "Software", "Technology", "Computer Science", "Internet", "Digital", "Tech", "IT Services".
+  - If the JD does not specify a clear business vertical, RETURN AN EMPTY ARRAY [].
+- targetCompaniesPrimary: 6-8 direct peers, exact-domain competitors, and GCC/product firms hiring this exact talent.
+- targetCompaniesSecondary: 6-8 adjacent peers and related product hubs to widen the pool if Primary is tight. Do NOT repeat any company from targetCompaniesPrimary.
+  - Default to the India sourcing pool unless the JD/location specifies another country/region.
+  - Avoid generic mega-caps (Google, Amazon, Microsoft, Meta, Apple, Oracle, SAP, IBM, Target, Walmart) and mass IT-services firms (TCS, Infosys, Wipro, HCL, Tech Mahindra, Cognizant, Accenture, Capgemini) unless the JD specifically targets their ecosystem.
+  - STRICTLY EXCLUDE the hiring company (plus its parent or common short name) from BOTH lists.
 
-const ADDONS_SYSTEM_PROMPT = `You are a Senior Technical Talent Sourcing Architect.
-Generate ONLY the 3 optional sourcing Add-Ons for this role as valid JSON:
-- exclusions: 6-10 noise roles, junior/intern levels, academic titles, or non-technical commercial roles to exclude (plain terms, no quotes/Boolean operators).
-- domainIndustry: 4-8 relevant industry verticals, sectors, or business models mentioned or strongly implied by the JD.
-- targetCompanies: 12-18 Tier-1 peer, competitor, or ecosystem companies where this exact talent pool currently works (tailored to JD market/geography if specified). STRICTLY EXCLUDE the hiring company if provided.
-
-Never include Boolean operators (AND, OR, NOT), quotes, or parentheses inside any term.`;
+Never include Boolean operators (AND, OR, NOT), quotes, or parentheses inside any term (trailing * wildcard stems like financial* are encouraged for domainIndustry).`;
 
 const ADDONS_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    exclusions: { type: Type.ARRAY, items: { type: Type.STRING } },
     domainIndustry: { type: Type.ARRAY, items: { type: Type.STRING } },
-    targetCompanies: { type: Type.ARRAY, items: { type: Type.STRING } },
+    targetCompaniesPrimary: { type: Type.ARRAY, items: { type: Type.STRING } },
+    targetCompaniesSecondary: { type: Type.ARRAY, items: { type: Type.STRING } },
   },
-  required: ['exclusions', 'domainIndustry', 'targetCompanies'],
+  required: ['domainIndustry', 'targetCompaniesPrimary', 'targetCompaniesSecondary'],
+};
+
+const DIRECT_BOOLEAN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter and Sourcing Architect.
+Read the FULL Job Description (JD) once and return practical, resume-accurate sourcing JSON for recruiters hiring in India (unless the JD specifies another region). Never repeat HR fluff or invent skills that are not in the JD.
+
+Return valid JSON matching the schema with these exact definitions:
+1. titles: 5-8 realistic job titles candidates actually write on their resumes, including close market equivalents.
+2. mustHavePillars (2. MUST HAVE — The Gatekeeper): STRICT rejection filter — ONLY core technical role identifiers, technical tools, or specialized technical terms where a hiring manager will reject a resume immediately if missing. Never put soft skills, workplace tools, or nice-to-have items here. Use 1 inner array for single-specialty roles, or 2 orthogonal inner arrays joined with AND when both specialties are mandatory (e.g., Graph Databases + GenAI/LLMs, or React + Node.js).
+3. primarySkills (3. Primary Skills — Core Required Stack): Hands-on technical skills, languages, frameworks, libraries, databases, and engineering capabilities required to perform the job daily. Distinct from MUST HAVE (gatekeeper): Primary covers the full required technical skillset around the gatekeeper.
+4. secondarySkills (4. Secondary Skills — Good-to-Have / Preferred Only): 0-10 genuine bonus, preferred, or "good to have" skills mentioned in the JD. Return [] if none are listed. Never place a required skill or invented skill here. Keep tools and methodologies (Agile, Scrum, TDD) distinct so they group as (Tools) AND (Methodologies).
+5. supportingTools (5. Additional Tools / Resources — Supporting & Workplace Tools): Tools used as part of day-to-day business collaboration, tracking, or workflow—not the core technical gatekeeper (for example, MS Teams, Outlook, Jira, Confluence, Slack, SharePoint, Excel, ServiceNow, Git, Azure DevOps boards, or similar supporting platforms mentioned in the JD). Return [] if the JD mentions no supporting/workplace tools.
+6. jdContext (6. JD Context — Top 3 Points): EXACTLY 3 crisp plain-English points (max 18 words each) explaining why this team is hiring, the real technical/business problem to solve, and what the interview panel will evaluate.
+7. recruiterNotes (7. Recruiter Notes — Top 3 Points): EXACTLY 3 sharp plain-English resume checks (max 18 words each) that go BELOW the surface. DO NOT write generic experience-year, location, work-mode, or education reminders here. Focus on specific certifications, deep proof of real production ownership (vs. keyword-listing), niche domain/regulatory exposure, architecture depth, or subtle disqualifiers a recruiter must verify before sharing the profile.
+
+STRICT RULES:
+- Must-Have Always Wins: If a skill appears in both "Preferred / Good to Have" and "Required / Responsibilities / Scope", keep it out of secondarySkills and place it in MUST HAVE or Primary Skills.
+- Strict JD Grounding: ONLY include skills, tools, and terms explicitly mentioned in the JD (plus their direct spelling/plural variants). Never invent missing tools (e.g., do not add GraphQL, TypeScript, or CI/CD unless stated in the JD). Return [] when a section genuinely has nothing in the JD.
+- No Generic Umbrellas in MUST HAVE: Never place broad terms like "AI", "Artificial Intelligence", "ML", "Machine Learning", "Software Development", "Information Technology", or "Engineering" alone in MUST HAVE.
+- Separate Soft Filters from Boolean: Never put years of experience, notice period, CTC, hybrid/onsite, city names, or degree requirements into Title or any Skill Boolean block.
+- Translate HR Slogans into Resume Terms: Turn marketing phrases into searchable technical nouns (e.g., "Talk to Data" -> "Text-to-SQL", "NL2SQL") and drop fluff ("End-to-end ownership", "Strong stakeholder skills", "Fast-paced environment").
+- Stop-Token Guard: Never output bare generic words alone ("API", "Data", "Cloud", "System", "Model", "Platform", "Database", "Engineer", "Developer"). Keep meaningful phrases intact ("REST API", "Graph Database").
+- Singular & Plural Coverage: For countable technical nouns/phrases in the JD (e.g., Graph Database / Graph Databases, Knowledge Graph / Knowledge Graphs, LLM / LLMs, Pipeline / Pipelines, Agent / Agents), include both singular and plural forms without * wildcards—Naukri mode automatically formats plurals with * (e.g., LLM*, "Graph Database*", "Knowledge Graph*") and LinkedIn mode writes exact forms with no *.
+- Hiring Company Rule: Return "" if not explicitly named—never write "Confidential" or "Client".
+- Emit clean canonical variants without Boolean operators (AND/OR/NOT), quotes, parentheses, or * wildcards: React / React.js / ReactJS, Node.js / NodeJS, Next.js / NextJS, Vue.js / VueJS, PostgreSQL / Postgres, MongoDB / Mongo, Kubernetes / K8s, GraphQL / GQL, Spring Boot / SpringBoot, CI/CD / CICD, LLM / LLMs, Graph Database / Graph Databases / GraphDB, Knowledge Graph / Knowledge Graphs, Vector Database / Vector Databases / VectorDB, GraphRAG / Graph RAG, Text-to-SQL / NL2SQL.`;
+
+const DIRECT_BOOLEAN_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    roleLabel: { type: Type.STRING, description: 'Short 2-5 word role title' },
+    hiringCompany: { type: Type.STRING, description: 'Company name if explicitly named in JD, else empty string' },
+    location: { type: Type.STRING, description: 'City and work model if stated, else empty string' },
+    experienceLevel: { type: Type.STRING, description: 'Years of experience if stated, else empty string' },
+    titles: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: '5-8 realistic resume job titles and close market equivalents',
+    },
+    mustHavePillars: {
+      type: Type.ARRAY,
+      items: { type: Type.ARRAY, items: { type: Type.STRING } },
+      description: '1 or 2 orthogonal arrays of strict gatekeeper technical terms (joined with AND if 2 arrays)',
+    },
+    primarySkills: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Core required hands-on skills, languages, frameworks, databases, and libraries from the JD',
+    },
+    secondarySkills: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Genuine good-to-have / preferred bonus skills mentioned in the JD (empty array only if none listed)',
+    },
+    supportingTools: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Day-to-day supporting and workplace tools mentioned in the JD (e.g., MS Teams, Outlook, Jira, Confluence, Git, Excel, ServiceNow)',
+    },
+    jdContext: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Exactly 3 crisp points (max 18 words each) on what the interview panel is looking for',
+    },
+    recruiterNotes: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Exactly 3 deep resume checks (certifications, ownership proof, disqualifiers — NO generic experience/education/location)',
+    },
+  },
+  required: [
+    'roleLabel',
+    'hiringCompany',
+    'location',
+    'experienceLevel',
+    'titles',
+    'mustHavePillars',
+    'primarySkills',
+    'secondarySkills',
+    'supportingTools',
+    'jdContext',
+    'recruiterNotes',
+  ],
+};
+
+const BREAKDOWN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter.
+The Job Description is pre-split into numbered blocks ([1], [2], ...). Read ALL blocks together to resolve Must-Have vs Preferred conflicts.
+Return valid JSON containing an array "rows" with EXACTLY one entry per block [1..N] in order:
+- blockNumber: 1-based block number
+- context: Concise technical or hiring expectation for this block (max 18 words, no HR buzzwords)
+- primarySkills: Required skills, titles, tools, or acronyms mentioned in this block
+- secondarySkills: Preferred or nice-to-have skills/tools in this block (UNLESS required elsewhere in the JD — Must-Have Always Wins).
+Never put Boolean operators (AND, OR, NOT), quotes, parentheses, or * wildcards inside any skill token.`;
+
+const BREAKDOWN_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    rows: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          blockNumber: { type: Type.INTEGER },
+          context: { type: Type.STRING },
+          primarySkills: { type: Type.ARRAY, items: { type: Type.STRING } },
+          secondarySkills: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: ['blockNumber', 'context', 'primarySkills', 'secondarySkills'],
+      },
+    },
+  },
+  required: ['rows'],
 };
 
 function isBoilerplateLine(line: string): boolean {
@@ -316,6 +447,239 @@ function filterSpecificDomainAnchors(anchors: string[]): string[] {
   return specific.length > 0 ? specific : anchors;
 }
 
+const GENERIC_DOMAIN_NOISE = new Set([
+  'information technology',
+  'it',
+  'software development',
+  'software engineering',
+  'software',
+  'technology',
+  'tech',
+  'computer science',
+  'internet',
+  'digital',
+  'digital transformation',
+  'it services',
+  'information systems',
+  'engineering',
+  'application development',
+  'web development',
+  'enterprise software',
+  'product development',
+]);
+
+const BOILERPLATE_EXCLUSION_PATTERNS: RegExp[] = [
+  /^junior\s+/i,
+  /^(?:academic\s+)?researcher$/i,
+  /^(?:assistant\s+|associate\s+)?professor$/i,
+  /^campus\s+recruit(?:er|ing|ment)?$/i,
+  /^(?:university\s+)?(?:lecturer|faculty|teacher|scholar|student|undergraduate|phd|phd\s+student)$/i,
+  /^fresher(?:s)?$/i,
+  /^entry[\s-]*level$/i,
+  /^(?:summer\s+)?intern(?:ship)?$/i,
+  /^(?:product|project|program)\s+manager$/i,
+];
+
+const SKILL_VARIANT_GROUPS: Array<{ triggers: string[]; variants: string[] }> = [
+  { triggers: ['react', 'react.js', 'reactjs'], variants: ['React', 'React.js', 'ReactJS'] },
+  { triggers: ['node', 'node.js', 'nodejs'], variants: ['Node.js', 'NodeJS'] },
+  { triggers: ['next.js', 'nextjs'], variants: ['Next.js', 'NextJS'] },
+  { triggers: ['vue', 'vue.js', 'vuejs'], variants: ['Vue.js', 'VueJS'] },
+  { triggers: ['angular', 'angularjs'], variants: ['Angular', 'AngularJS'] },
+  { triggers: ['express', 'express.js', 'expressjs'], variants: ['Express.js', 'ExpressJS'] },
+  { triggers: ['nest.js', 'nestjs'], variants: ['NestJS', 'Nest.js'] },
+  { triggers: ['javascript', 'js'], variants: ['JavaScript', 'JS'] },
+  { triggers: ['typescript', 'ts'], variants: ['TypeScript', 'TS'] },
+  { triggers: ['spring boot', 'springboot'], variants: ['Spring Boot', 'SpringBoot'] },
+  { triggers: ['postgresql', 'postgres'], variants: ['PostgreSQL', 'Postgres'] },
+  { triggers: ['mongodb', 'mongo'], variants: ['MongoDB', 'Mongo'] },
+  { triggers: ['kubernetes', 'k8s'], variants: ['Kubernetes', 'K8s'] },
+  { triggers: ['graphql', 'gql'], variants: ['GraphQL', 'GQL'] },
+  { triggers: ['microservices', 'microservice', 'micro services'], variants: ['Microservices', 'Microservice'] },
+  { triggers: ['aws', 'amazon web services'], variants: ['AWS', 'Amazon Web Services'] },
+  { triggers: ['gcp', 'google cloud', 'google cloud platform'], variants: ['GCP', 'Google Cloud'] },
+  { triggers: ['azure', 'microsoft azure'], variants: ['Azure', 'Microsoft Azure'] },
+  { triggers: ['ci/cd', 'cicd', 'ci cd'], variants: ['CI/CD', 'CICD'] },
+  { triggers: ['full stack', 'fullstack', 'full-stack'], variants: ['Full Stack', 'Fullstack', 'Full-Stack'] },
+  { triggers: ['front end', 'frontend', 'front-end'], variants: ['Front End', 'Frontend', 'Front-End'] },
+  { triggers: ['back end', 'backend', 'back-end'], variants: ['Back End', 'Backend', 'Back-End'] },
+  { triggers: ['genai', 'gen ai', 'generative ai'], variants: ['GenAI', 'Generative AI'] },
+  { triggers: ['llm', 'llms', 'large language model', 'large language models'], variants: ['LLM', 'LLMs', 'Large Language Models'] },
+  { triggers: ['rag', 'retrieval augmented generation'], variants: ['RAG', 'Retrieval Augmented Generation'] },
+  { triggers: ['mlops', 'ml ops'], variants: ['MLOps', 'ML Ops'] },
+  { triggers: ['devops', 'dev ops'], variants: ['DevOps'] },
+  { triggers: ['nosql', 'no sql'], variants: ['NoSQL'] },
+  { triggers: ['dotnet', '.net', 'dot net'], variants: ['.NET', 'DotNet'] },
+  { triggers: ['elasticsearch', 'elastic search'], variants: ['Elasticsearch', 'Elastic Search'] },
+  { triggers: ['tailwind', 'tailwind css', 'tailwindcss'], variants: ['Tailwind', 'Tailwind CSS', 'TailwindCSS'] },
+  { triggers: ['fastapi', 'fast api'], variants: ['FastAPI', 'Fast API'] },
+  { triggers: ['scikit-learn', 'sklearn'], variants: ['Scikit-learn', 'sklearn'] },
+  { triggers: ['oauth', 'oauth2', 'oauth 2.0'], variants: ['OAuth', 'OAuth2'] },
+  { triggers: ['fintech', 'fin tech', 'fin-tech'], variants: ['Fintech', 'financial*'] },
+  { triggers: ['rest', 'restful'], variants: ['REST', 'RESTful'] },
+];
+
+const VARIANT_LOOKUP = new Map<string, string[]>();
+for (const group of SKILL_VARIANT_GROUPS) {
+  for (const trigger of group.triggers) {
+    VARIANT_LOOKUP.set(trigger.toLowerCase(), group.variants);
+  }
+}
+
+function splitCompoundSkillTerm(term: string): string[] {
+  const lower = term.toLowerCase().trim();
+  if (/^(?:rest|restful)\s*[/&]\s*soap\s+apis?$/i.test(lower)) {
+    return ['REST', 'RESTful', 'SOAP', 'API'];
+  }
+  if (/^(?:rest|restful)\s+apis?(?:\s+development|\s+design)?$/i.test(lower)) {
+    return ['REST', 'RESTful', 'API'];
+  }
+  if (/^graphql\s+apis?$/i.test(lower)) {
+    return ['GraphQL', 'API'];
+  }
+  if (/^microservices?\s+(?:architecture|design|development)$/i.test(lower)) {
+    return ['Microservices', 'Microservice'];
+  }
+  if (/^ci\s*\/\s*cd\s+pipelines?$/i.test(lower)) {
+    return ['CI/CD', 'CICD'];
+  }
+  if (/^spring\s+boot\s+microservices?$/i.test(lower)) {
+    return ['Spring Boot', 'SpringBoot', 'Microservices'];
+  }
+  if (/^react(?:\.js|js)?\s+native$/i.test(lower)) {
+    return ['React Native'];
+  }
+  if (/^agile\s*[/&,]\s*scrum$/i.test(lower)) {
+    return ['Agile', 'Scrum'];
+  }
+  if (/^scrum\s*[/&,]\s*kanban$/i.test(lower)) {
+    return ['Scrum', 'Kanban'];
+  }
+  if (/^agile\s*[/&,]\s*kanban$/i.test(lower)) {
+    return ['Agile', 'Kanban'];
+  }
+  if (/^tdd\s*[/&,]\s*bdd$/i.test(lower)) {
+    return ['TDD', 'BDD'];
+  }
+  return [term];
+}
+
+const METHODOLOGY_TERM_PATTERNS: RegExp[] = [
+  /^(?:agile|scrum|kanban|safe|waterfall|lean|xp|itil|sdlc|prince2|pmp)$/i,
+  /^(?:tdd|bdd|ddd|atdd|fdd)$/i,
+  /^(?:test[\s-]+driven|behaviou?r[\s-]+driven|domain[\s-]+driven)(?:\s+(?:development|design))?$/i,
+  /^(?:extreme|pair|mob)\s+programming$/i,
+  /^(?:scrum\s+master|sprint\s+planning|pi\s+planning|shape\s+up|design\s+thinking|six\s+sigma)$/i,
+  /^(?:agile\s+(?:methodolog(?:y|ies)|practices?|framework|delivery|development)|scrum\s+(?:framework|ceremonies|methodology))$/i,
+  /^(?:shift[\s-]+left|continuous\s+improvement|code\s+reviews?|peer\s+reviews?|retrospectives?)$/i,
+];
+
+function isMethodologyTerm(term: string): boolean {
+  const cleaned = term.trim();
+  if (!cleaned) return false;
+  return METHODOLOGY_TERM_PATTERNS.some((re) => re.test(cleaned));
+}
+
+function buildSecondarySkillBoolean(items: string[]): string {
+  const tools: string[] = [];
+  const methodologies: string[] = [];
+  for (const item of items) {
+    if (isMethodologyTerm(item)) {
+      methodologies.push(item);
+    } else {
+      tools.push(item);
+    }
+  }
+  const clauses = [
+    buildBooleanOrGroup(tools),
+    buildBooleanOrGroup(methodologies),
+  ].filter(Boolean);
+  return clauses.join(' AND ');
+}
+
+function expandSkillKeywordsAndVariants(
+  items: string[],
+  maxCount: number,
+  globalSeen: Set<string>,
+  allowWildcards = false
+): string[] {
+  const out: string[] = [];
+  const pushUnique = (candidate: string) => {
+    if (out.length >= maxCount) return;
+    if (!allowWildcards && candidate.includes('*')) return;
+    const key = candidate.toLowerCase();
+    if (globalSeen.has(key)) return;
+    globalSeen.add(key);
+    out.push(candidate);
+  };
+
+  for (const raw of items) {
+    const pieces = splitCompoundSkillTerm(raw);
+    for (const piece of pieces) {
+      const variants = VARIANT_LOOKUP.get(piece.toLowerCase());
+      if (variants) {
+        for (const variant of variants) {
+          pushUnique(variant);
+        }
+      } else {
+        pushUnique(piece);
+      }
+    }
+  }
+  return out;
+}
+
+const TECH_NOT_INDUSTRY_PATTERNS: RegExp[] = [
+  /\b(?:graph\s+databases?|semantic\s+web|knowledge\s+graphs?|vector\s+databases?|relational\s+databases?|nosql|sql|databases?|linked\s+data|ontolog(?:y|ies)|rdf|sparql|owl)\b/i,
+  /\b(?:microservices?|distributed\s+systems?|cloud\s+computing|cloud\s+native|devops|devsecops|mlops|ci\s*\/\s*cd|rest(?:ful)?\s+apis?|graphql|apis?|sdk)\b/i,
+  /\b(?:machine\s+learning|deep\s+learning|artificial\s+intelligence|generative\s+ai|genai|llm(?:s)?|nlp|natural\s+language\s+processing|computer\s+vision|data\s+science|data\s+engineering|big\s+data|data\s+warehouse|data\s+lake|data\s+platform)\b/i,
+  /\b(?:front[\s-]*end|back[\s-]*end|full[\s-]*stack|web\s+apps?|mobile\s+apps?)\b/i,
+];
+
+function filterDomainNoise(items: string[]): string[] {
+  const wildcardPrefixes = items
+    .filter((item) => item.includes('*') && !/\s/.test(item))
+    .map((item) => item.replace(/\*+$/g, '').toLowerCase())
+    .filter((prefix) => prefix.length >= 4);
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const lower = item.toLowerCase().trim();
+    if (!lower) continue;
+    if (GENERIC_DOMAIN_NOISE.has(lower)) continue;
+    // Block technical concepts/architectures/databases from leaking into Business Domain / Industry
+    if (TECH_NOT_INDUSTRY_PATTERNS.some((re) => re.test(lower))) continue;
+    // Drop multi-word phrases already matched by a wildcard stem (e.g. "Financial Services" when financial* is present)
+    if (
+      !item.includes('*') &&
+      /\s/.test(lower) &&
+      wildcardPrefixes.some((prefix) => lower.startsWith(prefix))
+    ) {
+      continue;
+    }
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(item);
+  }
+  return out;
+}
+
+function filterHighConfidenceExclusions(items: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (BOILERPLATE_EXCLUSION_PATTERNS.some((re) => re.test(trimmed))) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 function isSameCompany(candidate: string, hiringCompany: string): boolean {
   const hc = hiringCompany
     .toLowerCase()
@@ -332,10 +696,54 @@ function isSameCompany(candidate: string, hiringCompany: string): boolean {
   return cand === hc || cand.includes(hc) || hc.includes(cand);
 }
 
+function formatBooleanTerm(term: string): string {
+  const cleaned = term.replace(/"/g, '').trim();
+  if (!cleaned) return '';
+  // Never wrap wildcard stems (e.g. financial*, bank*) in quotes — quotes disable wildcard matching
+  if (cleaned.includes('*')) {
+    if (!/\s/.test(cleaned)) {
+      return cleaned;
+    }
+    return `"${cleaned.replace(/\*/g, '').replace(/\s+/g, ' ').trim()}"`;
+  }
+  // Quote multi-word phrases and tokens with special punctuation (React.js, Node.js, C++, C#, .NET, CI/CD)
+  if (/[\s.#+/&-]/.test(cleaned)) {
+    return `"${cleaned}"`;
+  }
+  // Keep clean single keywords unquoted (Fintech, REST, API, ReactJS, Java, K8s)
+  return cleaned;
+}
+
 function buildBooleanOrGroup(items: string[]): string {
-  if (items.length === 0) return '';
-  const formatted = items.map((term) => `"${term.replace(/"/g, '').trim()}"`);
+  const formatted = items.map(formatBooleanTerm).filter(Boolean);
+  if (formatted.length === 0) return '';
+  if (formatted.length === 1) return formatted[0];
   return `(${formatted.join(' OR ')})`;
+}
+
+const STOP_STANDALONE_TOKENS = new Set([
+  'api',
+  'apis',
+  'data',
+  'cloud',
+  'system',
+  'systems',
+  'model',
+  'models',
+  'platform',
+  'platforms',
+  'database',
+  'databases',
+  'engineer',
+  'developer',
+  'software',
+  'technology',
+  'engineering',
+  'it',
+]);
+
+function filterStopTokens(items: string[]): string[] {
+  return items.filter((item) => !STOP_STANDALONE_TOKENS.has(item.toLowerCase().trim()));
 }
 
 function sanitizeBlueprint(raw: Record<string, unknown>): {
@@ -344,28 +752,118 @@ function sanitizeBlueprint(raw: Record<string, unknown>): {
   boxC: BoxCBlueprint;
   boxD: BoxDBooleanBlocks;
 } {
-  const rawPrimary = (typeof raw.primarySkills === 'object' && raw.primarySkills !== null
+  const rawPrimaryObj =
+    typeof raw.primarySkills === 'object' &&
+    raw.primarySkills !== null &&
+    !Array.isArray(raw.primarySkills)
+      ? (raw.primarySkills as Record<string, unknown>)
+      : {};
+
+  // Titles & contextWords have their own dedupe sets so they NEVER silently delete real skills from later sections!
+  const titles = normalizeList(raw.titles, 12);
+  const contextWords = filterStopTokens(normalizeList(rawPrimaryObj.contextWords, 12));
+
+  // Track only MUST HAVE + Primary Skills for "Must-Have Always Wins" conflict removal on Secondary Skills
+  const requiredSeen = new Set<string>();
+
+  // Build MUST HAVE (supports Two-Pillar Orthogonal AND via raw.mustHavePillars)
+  const rawPillars = Array.isArray(raw.mustHavePillars) ? raw.mustHavePillars : [];
+  const pillarGroups: string[][] = [];
+  const pillarFlat: string[] = [];
+  for (const maybePillar of rawPillars) {
+    if (!Array.isArray(maybePillar)) continue;
+    const cleaned = filterSpecificDomainAnchors(normalizeList(maybePillar, 10));
+    const expanded = filterStopTokens(
+      expandSkillKeywordsAndVariants(cleaned, 12, requiredSeen)
+    );
+    if (expanded.length > 0) {
+      pillarGroups.push(expanded);
+      pillarFlat.push(...expanded);
+    }
+  }
+
+  let coreDomainAnchor: string[];
+  let clusterAString: string;
+  if (pillarGroups.length >= 2) {
+    coreDomainAnchor = pillarFlat;
+    clusterAString = pillarGroups
+      .slice(0, 3)
+      .map((group) => buildBooleanOrGroup(group))
+      .filter(Boolean)
+      .join(' AND ');
+  } else {
+    const rawAnchors = normalizeList(rawPrimaryObj.coreDomainAnchor, 10);
+    const filteredAnchors = filterSpecificDomainAnchors(rawAnchors);
+    const expandedAnchors = filterStopTokens(
+      expandSkillKeywordsAndVariants(filteredAnchors, 14, requiredSeen)
+    );
+    coreDomainAnchor = pillarFlat.length > 0 ? pillarFlat : expandedAnchors;
+    clusterAString = buildBooleanOrGroup(coreDomainAnchor);
+  }
+
+  // Primary Skills (core required stack — accepts flat array from direct schema OR nested handsOnTools from stream schema)
+  const rawToolsInput = Array.isArray(raw.primarySkills)
     ? raw.primarySkills
-    : {}) as Record<string, unknown>;
-
-  const globalSeen = new Set<string>();
-
-  const titles = normalizeList(raw.titles, 12, globalSeen);
-  const contextWords = normalizeList(rawPrimary.contextWords, 12, globalSeen);
-  const rawAnchors = normalizeList(rawPrimary.coreDomainAnchor, 10, globalSeen);
-  const coreDomainAnchor = filterSpecificDomainAnchors(rawAnchors);
-  const architectureFoundations = normalizeList(
-    rawPrimary.architectureFoundations,
-    12,
-    globalSeen
+    : rawPrimaryObj.handsOnTools;
+  const rawTools = normalizeList(rawToolsInput, 20);
+  const handsOnTools = filterStopTokens(
+    expandSkillKeywordsAndVariants(rawTools, 28, requiredSeen)
   );
-  const handsOnTools = normalizeList(rawPrimary.handsOnTools, 14, globalSeen);
-  const secondarySkills = normalizeList(raw.secondarySkills, 14, globalSeen);
+
+  // Additional Tools / Resources (supporting & workplace tools — own dedupe set so they aren't eaten by requiredSeen)
+  const rawSupportingInput = Array.isArray(raw.supportingTools)
+    ? raw.supportingTools
+    : rawPrimaryObj.architectureFoundations;
+  const rawArch = normalizeList(rawSupportingInput, 16);
+  const supportingSeen = new Set<string>(requiredSeen);
+  const architectureFoundations = filterStopTokens(
+    expandSkillKeywordsAndVariants(rawArch, 20, supportingSeen)
+  );
+
+  // Secondary Skills (Must-Have Always Wins: excludes terms already in MUST HAVE & Primary Skills only!)
+  const rawSecondary = normalizeList(raw.secondarySkills, 16);
+  const secondarySeen = new Set<string>(requiredSeen);
+  const secondarySkills = filterStopTokens(
+    expandSkillKeywordsAndVariants(rawSecondary, 20, secondarySeen)
+  );
+
+  const location = cleanPlainText(raw.location, 140).replace(/\s+/g, ' ');
+  const experienceLevel = cleanPlainText(raw.experienceLevel, 140).replace(/\s+/g, ' ');
+  const rawJdContext = Array.isArray(raw.jdContext)
+    ? raw.jdContext
+        .filter((n): n is string => typeof n === 'string')
+        .map((n) => n.replace(/^[\s•\-*]+/, '').trim().slice(0, 220))
+        .filter(Boolean)
+        .slice(0, 3)
+    : [];
+
+  const rawNotes = Array.isArray(raw.recruiterNotes)
+    ? raw.recruiterNotes
+        .filter((n): n is string => typeof n === 'string')
+        .map((n) => n.replace(/^[\s•\-*]+/, '').trim().slice(0, 220))
+        .filter(Boolean)
+        .slice(0, 3)
+    : [];
+
+  const recruiterNotes = [...rawNotes];
+  if (recruiterNotes.length === 0) {
+    if (experienceLevel) {
+      recruiterNotes.push(`Experience filter (keep out of Boolean): ${experienceLevel}`);
+    }
+    if (location) {
+      recruiterNotes.push(`Location / work mode filter: ${location}`);
+    }
+    if (pillarGroups.length >= 2) {
+      recruiterNotes.push(
+        'MUST HAVE uses two AND-joined pillars so candidates match both core specialties.'
+      );
+    }
+  }
 
   const boxC: BoxCBlueprint = {
     titles,
-    location: cleanPlainText(raw.location, 140).replace(/\s+/g, ' '),
-    experienceLevel: cleanPlainText(raw.experienceLevel, 140).replace(/\s+/g, ' '),
+    location,
+    experienceLevel,
     primarySkills: {
       contextWords,
       coreDomainAnchor,
@@ -373,10 +871,14 @@ function sanitizeBlueprint(raw: Record<string, unknown>): {
       handsOnTools,
     },
     secondarySkills,
+    jdContext: rawJdContext,
+    recruiterNotes: recruiterNotes.slice(0, 3),
     addOns: {
       exclusions: [],
       domainIndustry: [],
       targetCompanies: [],
+      targetCompaniesPrimary: [],
+      targetCompaniesSecondary: [],
     },
   };
 
@@ -384,19 +886,28 @@ function sanitizeBlueprint(raw: Record<string, unknown>): {
     title: buildBooleanOrGroup(titles),
     contextWords: buildBooleanOrGroup(contextWords),
     primarySkills: {
-      clusterA: buildBooleanOrGroup(coreDomainAnchor),
+      clusterA: clusterAString,
       clusterB: buildBooleanOrGroup(architectureFoundations),
       clusterC: buildBooleanOrGroup(handsOnTools),
     },
-    secondarySkill: buildBooleanOrGroup(secondarySkills),
+    secondarySkill: buildSecondarySkillBoolean(secondarySkills),
     notExclusions: '',
     domainIndustry: '',
     targetCompanies: '',
+    targetCompaniesPrimary: '',
+    targetCompaniesSecondary: '',
   };
+
+  const rawCompany = cleanPlainText(raw.hiringCompany, 100).replace(/\s+/g, ' ');
+  const hiringCompany = /^(?:confidential|client|undisclosed|n\/a|none|unknown|not specified|not stated)$/i.test(
+    rawCompany
+  )
+    ? ''
+    : rawCompany;
 
   return {
     roleLabel: cleanPlainText(raw.roleLabel, 90).replace(/\s+/g, ' ') || 'Target Role',
-    hiringCompany: cleanPlainText(raw.hiringCompany, 100).replace(/\s+/g, ' '),
+    hiringCompany,
     boxC,
     boxD,
   };
@@ -433,6 +944,7 @@ function getErrorStatus(error: unknown): number {
     if (typeof maybe.code === 'number') return maybe.code;
   }
   const msg = error instanceof Error ? error.message : String(error);
+  if (/503|UNAVAILABLE|high demand|overloaded/i.test(msg)) return 503;
   if (/429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) return 429;
   if (/403|PERMISSION_DENIED/i.test(msg)) return 403;
   if (/400|API_KEY_INVALID|INVALID_ARGUMENT/i.test(msg)) return 400;
@@ -442,9 +954,12 @@ function getErrorStatus(error: unknown): number {
 
 function toFriendlyErrorMessage(error: unknown, timedOut: boolean): string {
   if (timedOut) {
-    return 'Request timed out after 40 seconds while analyzing the JD. Please try again.';
+    return 'Request timed out while analyzing the JD. Please try again.';
   }
   const status = getErrorStatus(error);
+  if (status === 503) {
+    return 'AI service is temporarily busy (high demand). Please wait a few seconds and retry.';
+  }
   if (status === 429) {
     return 'AI rate limit reached right now. Please wait 20-30 seconds and try again.';
   }
@@ -507,12 +1022,7 @@ export async function* streamBooleanExtractEvents(
 
       let firstChunkStallId: ReturnType<typeof setTimeout> | null = null;
       let stalledBeforeFirstChunk = false;
-      if (i < attempts.length - 1) {
-        firstChunkStallId = setTimeout(() => {
-          stalledBeforeFirstChunk = true;
-          attemptController.abort();
-        }, 12_000);
-      }
+      void stalledBeforeFirstChunk;
 
       let emittedAnyRow = false;
       let emittedComplete = false;
@@ -564,11 +1074,12 @@ export async function* streamBooleanExtractEvents(
 
         const stream = await ai.models.generateContentStream({
           model,
-          contents: `Analyze these ${blocks.length} numbered JD blocks and output NDJSON lines:\n\n${numberedJd}`,
+          contents: `Analyze these ${blocks.length} numbered JD blocks holistically and output NDJSON lines:\n\n${numberedJd}`,
           config: {
             systemInstruction: SYSTEM_PROMPT,
+            temperature: 0,
             thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
+              thinkingLevel: i === 0 ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
             },
             abortSignal: attemptController.signal,
           },
@@ -675,6 +1186,7 @@ export async function generateBooleanAddOns(params: {
   jdText: string;
   roleLabel?: string;
   hiringCompany?: string;
+  location?: string;
   existingTerms?: string[];
 }): Promise<
   | { ok: true; data: BooleanAddOnsResult }
@@ -702,136 +1214,382 @@ export async function generateBooleanAddOns(params: {
   const cleanedJd = stripFooterAndLinks(params.jdText).slice(0, 7000);
   const hiringCompany = (params.hiringCompany || '').trim();
   const roleLabel = (params.roleLabel || '').trim();
+  const location = (params.location || '').trim();
 
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, ADDONS_TIMEOUT_MS);
+  const promptLines = [
+    roleLabel ? `Role: ${roleLabel}` : '',
+    location ? `Location / Market: ${location}` : 'Location / Market: Not stated (default to India sourcing pool)',
+    hiringCompany
+      ? `Hiring Company (STRICTLY EXCLUDE from targetCompanies): ${hiringCompany}`
+      : '',
+    '',
+    'Job Description:',
+    cleanedJd,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-  try {
-    const promptLines = [
-      roleLabel ? `Role: ${roleLabel}` : '',
-      hiringCompany
-        ? `Hiring Company (STRICTLY EXCLUDE from targetCompanies): ${hiringCompany}`
-        : '',
-      '',
-      'Job Description:',
-      cleanedJd,
-    ]
-      .filter(Boolean)
-      .join('\n');
+  const attempts = [
+    { model: PRIMARY_MODEL, timeoutMs: ADDONS_PRIMARY_TIMEOUT_MS },
+    { model: FALLBACK_MODEL, timeoutMs: ADDONS_FALLBACK_TIMEOUT_MS },
+  ];
 
-    const response = await ai.models.generateContent({
-      model: FALLBACK_MODEL,
-      contents: promptLines,
-      config: {
-        systemInstruction: ADDONS_SYSTEM_PROMPT,
-        responseMimeType: 'application/json',
-        responseSchema: ADDONS_SCHEMA,
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
+  let lastError: unknown = null;
+  let lastTimedOut = false;
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const { model, timeoutMs } = attempts[i];
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: promptLines,
+        config: {
+          systemInstruction: ADDONS_SYSTEM_PROMPT,
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: ADDONS_SCHEMA,
+          thinkingConfig: {
+            thinkingLevel: i === 0 ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
+          },
+          abortSignal: controller.signal,
         },
-        abortSignal: controller.signal,
-      },
-    });
+      });
 
-    const rawText = (response.text ?? '').trim();
-    if (!rawText) {
-      return {
-        ok: false,
-        status: 500,
-        message: 'Could not generate Add-Ons right now. Please try again.',
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        lastError = new Error('Empty response from model.');
+        lastTimedOut = false;
+        continue;
+      }
+
+      const parsed = JSON.parse(rawText) as {
+        exclusions?: unknown;
+        domainIndustry?: unknown;
+        targetCompanies?: unknown;
+        targetCompaniesPrimary?: unknown;
+        targetCompaniesSecondary?: unknown;
       };
+
+      const globalSeen = new Set<string>(
+        (params.existingTerms || []).map((t) => cleanItem(t).toLowerCase()).filter(Boolean)
+      );
+
+      const rawDomain = normalizeList(parsed.domainIndustry, 6);
+      const domainIndustry = filterDomainNoise(
+        expandSkillKeywordsAndVariants(rawDomain, 8, globalSeen, true)
+      ).slice(0, 6);
+
+      const rawPrimary = normalizeList(parsed.targetCompaniesPrimary, 8, globalSeen);
+      const rawSecondary = normalizeList(parsed.targetCompaniesSecondary, 8, globalSeen);
+      const fallbackCombined =
+        rawPrimary.length === 0 && rawSecondary.length === 0
+          ? normalizeList(parsed.targetCompanies, 12, globalSeen)
+          : [];
+
+      const primaryList =
+        rawPrimary.length > 0 || rawSecondary.length > 0
+          ? rawPrimary
+          : fallbackCombined.slice(0, Math.ceil(fallbackCombined.length / 2));
+      const secondaryList =
+        rawPrimary.length > 0 || rawSecondary.length > 0
+          ? rawSecondary
+          : fallbackCombined.slice(Math.ceil(fallbackCombined.length / 2));
+
+      const targetCompaniesPrimary = hiringCompany
+        ? primaryList.filter((company) => !isSameCompany(company, hiringCompany))
+        : primaryList;
+      const targetCompaniesSecondary = hiringCompany
+        ? secondaryList.filter((company) => !isSameCompany(company, hiringCompany))
+        : secondaryList;
+      const targetCompanies = [...targetCompaniesPrimary, ...targetCompaniesSecondary];
+
+      return {
+        ok: true,
+        data: {
+          exclusions: [],
+          domainIndustry,
+          targetCompanies,
+          targetCompaniesPrimary,
+          targetCompaniesSecondary,
+          notExclusions: '',
+          domainIndustryBoolean: buildBooleanOrGroup(domainIndustry),
+          targetCompaniesBoolean: buildBooleanOrGroup(targetCompanies),
+          targetCompaniesPrimaryBoolean: buildBooleanOrGroup(targetCompaniesPrimary),
+          targetCompaniesSecondaryBoolean: buildBooleanOrGroup(targetCompaniesSecondary),
+        },
+      };
+    } catch (err) {
+      lastError = err;
+      lastTimedOut = timedOut;
+      const status = getErrorStatus(err);
+      if (status === 400 || status === 403) {
+        break;
+      }
+    } finally {
+      clearTimeout(timer);
     }
+  }
 
-    const parsed = JSON.parse(rawText) as {
-      exclusions?: unknown;
-      domainIndustry?: unknown;
-      targetCompanies?: unknown;
-    };
+  const status = getErrorStatus(lastError);
+  return {
+    ok: false,
+    status: lastTimedOut ? 504 : status,
+    message: lastTimedOut
+      ? 'Add-Ons request timed out. Please try again.'
+      : toFriendlyErrorMessage(lastError, false),
+  };
+}
 
-    const globalSeen = new Set<string>(
-      (params.existingTerms || []).map((t) => cleanItem(t).toLowerCase()).filter(Boolean)
-    );
-
-    const exclusions = normalizeList(parsed.exclusions, 10, globalSeen);
-    const domainIndustry = normalizeList(parsed.domainIndustry, 8, globalSeen);
-    const rawCompanies = normalizeList(parsed.targetCompanies, 20, globalSeen);
-    const targetCompanies = hiringCompany
-      ? rawCompanies.filter((company) => !isSameCompany(company, hiringCompany))
-      : rawCompanies;
-
-    return {
-      ok: true,
-      data: {
-        exclusions,
-        domainIndustry,
-        targetCompanies,
-        notExclusions: buildBooleanOrGroup(exclusions),
-        domainIndustryBoolean: buildBooleanOrGroup(domainIndustry),
-        targetCompaniesBoolean: buildBooleanOrGroup(targetCompanies),
-      },
-    };
-  } catch (err) {
-    const status = getErrorStatus(err);
+export async function generateBooleanBreakdown(jdText: string): Promise<
+  | { ok: true; data: { stage1Rows: Stage1ParagraphRow[] }; model: string }
+  | { ok: false; status: number; message: string }
+> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
     return {
       ok: false,
-      status: timedOut ? 504 : status,
-      message: timedOut
-        ? 'Add-Ons request timed out. Please try again.'
-        : toFriendlyErrorMessage(err, false),
+      status: 503,
+      message:
+        'GEMINI_API_KEY is not configured yet. Add it in Settings > Secrets (or environment variables).',
     };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const blocks = splitJdIntoBlocks(jdText);
+  if (blocks.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Please paste a readable Job Description before viewing the breakdown.',
+    };
+  }
+
+  const numberedJd = blocks.map((b, i) => `[${i + 1}] ${b}`).join('\n\n---\n\n');
+  const attempts = [
+    { model: PRIMARY_MODEL, timeoutMs: ADDONS_PRIMARY_TIMEOUT_MS },
+    { model: FALLBACK_MODEL, timeoutMs: ADDONS_FALLBACK_TIMEOUT_MS },
+  ];
+
+  let lastError: unknown = null;
+  let lastTimedOut = false;
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const { model, timeoutMs } = attempts[i];
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: `Analyze these ${blocks.length} numbered JD blocks:\n\n${numberedJd}`,
+        config: {
+          systemInstruction: BREAKDOWN_SYSTEM_PROMPT,
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: BREAKDOWN_SCHEMA,
+          thinkingConfig: {
+            thinkingLevel: i === 0 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+          },
+          abortSignal: controller.signal,
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        lastError = new Error('Empty response from model.');
+        lastTimedOut = false;
+        continue;
+      }
+
+      const parsed = JSON.parse(rawText) as {
+        rows?: Array<{
+          blockNumber?: number;
+          context?: unknown;
+          primarySkills?: unknown;
+          secondarySkills?: unknown;
+        }>;
+      };
+
+      const rawRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+      const rowByIndex = new Map<number, Stage1ParagraphRow>();
+
+      rawRows.forEach((row, fallbackIdx) => {
+        const blockIdx =
+          typeof row.blockNumber === 'number' &&
+          Number.isFinite(row.blockNumber) &&
+          row.blockNumber >= 1 &&
+          row.blockNumber <= blocks.length
+            ? Math.floor(row.blockNumber) - 1
+            : fallbackIdx;
+        if (blockIdx < 0 || blockIdx >= blocks.length || rowByIndex.has(blockIdx)) return;
+        rowByIndex.set(blockIdx, {
+          originalJd: blocks[blockIdx] ?? '',
+          context:
+            cleanPlainText(row.context, 380).replace(/\s+/g, ' ') ||
+            'Core role details from this section of the JD.',
+          primarySkills: normalizeList(row.primarySkills, 16),
+          secondarySkills: normalizeList(row.secondarySkills, 16),
+        });
+      });
+
+      const stage1Rows = Array.from(rowByIndex.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([, row]) => row);
+
+      if (stage1Rows.length === 0) {
+        lastError = new Error('No breakdown rows returned.');
+        lastTimedOut = false;
+        continue;
+      }
+
+      return {
+        ok: true,
+        data: { stage1Rows },
+        model,
+      };
+    } catch (err) {
+      lastError = err;
+      lastTimedOut = timedOut;
+      const status = getErrorStatus(err);
+      if (status === 400 || status === 403) break;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const status = getErrorStatus(lastError);
+  return {
+    ok: false,
+    status: lastTimedOut ? 504 : status,
+    message: lastTimedOut
+      ? 'Breakdown request timed out. Please try again.'
+      : toFriendlyErrorMessage(lastError, false),
+  };
 }
 
 export async function extractBooleanParamsFromJd(jdText: string): Promise<
   | { ok: true; data: BooleanArchitectOutput; model: string }
   | { ok: false; status: number; message: string }
 > {
-  const stage1Rows: Stage1ParagraphRow[] = [];
-  let modelUsed: string = PRIMARY_MODEL;
-  let completed: {
-    roleLabel: string;
-    hiringCompany: string;
-    boxC: BoxCBlueprint;
-    boxD: BoxDBooleanBlocks;
-  } | null = null;
-  let errorMessage: string | null = null;
-
-  for await (const event of streamBooleanExtractEvents(jdText)) {
-    if (event.type === 'init') {
-      modelUsed = event.model;
-    } else if (event.type === 'row') {
-      stage1Rows.push(event.data);
-    } else if (event.type === 'complete') {
-      completed = event.data;
-    } else if (event.type === 'error') {
-      errorMessage = event.message;
-    }
-  }
-
-  if (errorMessage || !completed) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
     return {
       ok: false,
-      status: 500,
-      message: errorMessage || 'Could not analyze the JD right now. Please try again.',
+      status: 503,
+      message:
+        'GEMINI_API_KEY is not configured yet. Add it in Settings > Secrets (or environment variables).',
     };
   }
 
-  return {
-    ok: true,
-    data: {
-      roleLabel: completed.roleLabel,
-      hiringCompany: completed.hiringCompany,
-      addOnsLoaded: false,
-      stage1Rows,
-      boxC: completed.boxC,
-      boxD: completed.boxD,
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-    model: modelUsed,
+  });
+
+  const cleanedJd = stripFooterAndLinks(jdText).slice(0, 14000);
+  if (!cleanedJd.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Please paste a readable Job Description before generating Boolean strings.',
+    };
+  }
+
+  const attempts = [
+    { model: PRIMARY_MODEL, timeoutMs: 28_000, thinkingLevel: ThinkingLevel.HIGH },
+    { model: FALLBACK_MODEL, timeoutMs: 28_000, thinkingLevel: ThinkingLevel.LOW },
+    { model: FALLBACK_MODEL, timeoutMs: 28_000, thinkingLevel: ThinkingLevel.LOW },
+  ];
+
+  let lastError: unknown = null;
+  let lastTimedOut = false;
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const { model, timeoutMs, thinkingLevel } = attempts[i];
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: `Read the full Job Description below holistically and return the 7 core recruiter & Boolean sections as valid JSON:\n\n${cleanedJd}`,
+        config: {
+          systemInstruction: DIRECT_BOOLEAN_SYSTEM_PROMPT,
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: DIRECT_BOOLEAN_SCHEMA,
+          thinkingConfig: {
+            thinkingLevel,
+          },
+          abortSignal: controller.signal,
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        lastError = new Error('Empty response from model.');
+        lastTimedOut = false;
+        continue;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const completed = sanitizeBlueprint(parsed);
+
+      return {
+        ok: true,
+        data: {
+          roleLabel: completed.roleLabel,
+          hiringCompany: completed.hiringCompany,
+          addOnsLoaded: false,
+          stage1Rows: [],
+          boxC: completed.boxC,
+          boxD: completed.boxD,
+        },
+        model,
+      };
+    } catch (err) {
+      lastError = err;
+      lastTimedOut = timedOut;
+      const status = getErrorStatus(err);
+      if (status === 400 || status === 403) break;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const status = getErrorStatus(lastError);
+  return {
+    ok: false,
+    status: lastTimedOut ? 504 : status,
+    message: lastTimedOut
+      ? 'Request timed out while generating Boolean strings. Please try again.'
+      : toFriendlyErrorMessage(lastError, false),
   };
 }

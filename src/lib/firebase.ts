@@ -7,10 +7,12 @@ import {
   initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
 
 const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string })
   .firestoreDatabaseId;

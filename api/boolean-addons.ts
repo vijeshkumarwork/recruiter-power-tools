@@ -16,6 +16,7 @@ interface BooleanAddOnsRequestBody {
   jdText?: unknown;
   roleLabel?: unknown;
   hiringCompany?: unknown;
+  location?: unknown;
   existingTerms?: unknown;
 }
 
@@ -43,6 +44,7 @@ export async function POST(request: Request): Promise<Response> {
   const roleLabel = typeof body?.roleLabel === 'string' ? body.roleLabel : undefined;
   const hiringCompany =
     typeof body?.hiringCompany === 'string' ? body.hiringCompany : undefined;
+  const location = typeof body?.location === 'string' ? body.location : undefined;
   const existingTerms = Array.isArray(body?.existingTerms)
     ? body.existingTerms.filter((t): t is string => typeof t === 'string')
     : undefined;
@@ -51,6 +53,7 @@ export async function POST(request: Request): Promise<Response> {
     jdText: validated.text,
     roleLabel,
     hiringCompany,
+    location,
     existingTerms,
   });
 

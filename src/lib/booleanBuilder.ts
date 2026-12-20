@@ -27,20 +27,29 @@ export interface BooleanWorkbenchState {
 function quoteTerm(term: string, platform: BooleanPlatform): string {
   const cleaned = term.replace(/"/g, '').trim();
   if (!cleaned) return '';
-  // Always quote multi-word terms or terms with special chars (.NET, C++, Node.js, etc.)
-  if (platform === 'xray' || /[\s.#+/&-]/.test(cleaned)) {
+  // Never wrap wildcard stems (e.g. financial*, bank*) in quotes — quotes disable wildcard matching
+  if (cleaned.includes('*')) {
+    if (!/\s/.test(cleaned)) {
+      return cleaned;
+    }
+    return `"${cleaned.replace(/\*/g, '').replace(/\s+/g, ' ').trim()}"`;
+  }
+  // Always quote multi-word terms or terms with special chars (.NET, C++, Node.js, CI/CD, etc.)
+  if (/[\s.#+/&-]/.test(cleaned)) {
     return `"${cleaned}"`;
   }
-  return `"${cleaned}"`;
+  // Keep clean single words unquoted on all platforms (even X-Ray matches unquoted single terms cleanly)
+  void platform;
+  return cleaned;
 }
 
 function formatOrGroup(terms: string[], platform: BooleanPlatform): string {
-  const quoted = terms
+  const formatted = terms
     .map((t) => quoteTerm(t, platform))
     .filter(Boolean);
-  if (quoted.length === 0) return '';
-  if (quoted.length === 1) return quoted[0];
-  return `(${quoted.join(' OR ')})`;
+  if (formatted.length === 0) return '';
+  if (formatted.length === 1) return formatted[0];
+  return `(${formatted.join(' OR ')})`;
 }
 
 export function buildBooleanString(

@@ -15,6 +15,7 @@ import {
 import {
   extractBooleanParamsFromJd,
   generateBooleanAddOns,
+  generateBooleanBreakdown,
   streamBooleanExtractEvents,
 } from './server/booleanBrain.ts';
 import {
@@ -192,6 +193,7 @@ app.post('/api/boolean-addons', async (req: Request, res: Response) => {
   const roleLabel = typeof req.body?.roleLabel === 'string' ? req.body.roleLabel : undefined;
   const hiringCompany =
     typeof req.body?.hiringCompany === 'string' ? req.body.hiringCompany : undefined;
+  const location = typeof req.body?.location === 'string' ? req.body.location : undefined;
   const existingTerms = Array.isArray(req.body?.existingTerms)
     ? req.body.existingTerms.filter((t: unknown): t is string => typeof t === 'string')
     : undefined;
@@ -200,6 +202,7 @@ app.post('/api/boolean-addons', async (req: Request, res: Response) => {
     jdText: validated.text,
     roleLabel,
     hiringCompany,
+    location,
     existingTerms,
   });
 
@@ -209,6 +212,33 @@ app.post('/api/boolean-addons', async (req: Request, res: Response) => {
   }
 
   res.json({ data: result.data });
+});
+
+app.post('/api/boolean-breakdown', async (req: Request, res: Response) => {
+  const clientIp = req.ip || 'unknown';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Too many requests from this device. Please wait a minute and try again.',
+    });
+    return;
+  }
+
+  const validated = validateJdInput(req.body?.jdText);
+  if (!validated.ok) {
+    res.status(400).json({ error: validated.message });
+    return;
+  }
+
+  const result = await generateBooleanBreakdown(validated.text);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+
+  res.json({
+    data: result.data,
+    model: result.model,
+  });
 });
 
 app.post('/api/simplify-jd', async (req: Request, res: Response) => {

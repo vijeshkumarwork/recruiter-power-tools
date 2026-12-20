@@ -1,6 +1,7 @@
 import {
   Code2,
   FileCheck2,
+  FolderOpen,
   Home,
   Mail,
   MessageSquare,
@@ -50,5 +51,7 @@ export function ModuleIcon({ id, className = 'w-[18px] h-[18px]' }: { id: Module
       return <Smartphone className={`${className} stroke-[1.8]`} aria-hidden="true" />;
     case 'email-outreach':
       return <Mail className={`${className} stroke-[1.8]`} aria-hidden="true" />;
+    case 'storage':
+      return <FolderOpen className={`${className} stroke-[1.8]`} aria-hidden="true" />;
   }
 }

@@ -7,7 +7,8 @@ export type FeatureKey =
   | 'jd-to-cv-matcher'
   | 'whatsapp-outreach'
   | 'mobile-contacts-sync'
-  | 'email-outreach';
+  | 'email-outreach'
+  | 'storage';
 
 export interface NavItem {
   key: NavKey;
@@ -223,6 +224,19 @@ export const FEATURE_ITEMS: FeatureItem[] = [
       'Instant Kill Switch halts remaining queue immediately if needed',
     ],
     metricLabel: 'Automated 1-by-1 To: delivery + Kill Switch',
+  },
+  {
+    key: 'storage',
+    title: 'Storage',
+    subtitle: 'Personal folders, notes & saved files',
+    description:
+      'Organize resumes, job descriptions, templates, and recruiter notes inside nested folders with instant search, preview, and downloads.',
+    bullets: [
+      'Create unlimited nested folders with color tags and breadcrumb navigation',
+      'Create editable text/Markdown notes that sync across devices',
+      'Upload PDF, DOCX, Excel, CSV, and image files with instant preview',
+    ],
+    metricLabel: 'Private per-user folder & file vault',
   },
 ];
 

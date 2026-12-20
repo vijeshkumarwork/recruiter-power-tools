@@ -60,6 +60,19 @@ import type { ModuleViewProps } from './types';
 const PASSIVE_WHATSAPP_STORAGE_KEY = 'rp_wa_outreach_contacts_v1';
 const STANDALONE_PASTE_STORAGE_KEY = 'rp_mobile_contacts_sync_paste_v1';
 const STANDALONE_UPLOADED_STORAGE_KEY = 'rp_mobile_contacts_sync_uploaded_v1';
+const CV_MATCHER_TAG_HANDOFF_KEY = 'rp_cv_matcher_mobile_tag_v1';
+
+function consumeMatcherTagHandoff(): { roleName?: string; roleId?: string } | null {
+  try {
+    const raw = sessionStorage.getItem(CV_MATCHER_TAG_HANDOFF_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(CV_MATCHER_TAG_HANDOFF_KEY);
+    const parsed = JSON.parse(raw) as { roleName?: string; roleId?: string };
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 function readPassiveCurrentListContacts(): ParsedContactCandidate[] {
   try {
@@ -127,8 +140,13 @@ export function MobileContactsSyncModule(_props: Partial<ModuleViewProps>) {
   const [currentListContacts, setCurrentListContacts] = useState<ParsedContactCandidate[]>(() =>
     readPassiveCurrentListContacts()
   );
+  const [matcherTagHandoff] = useState(() => consumeMatcherTagHandoff());
   const [sourceMode, setSourceMode] = useState<'paste_rows' | 'all_valid' | 'checked_only'>(() =>
-    readPassiveCurrentListContacts().length > 0 ? 'all_valid' : 'paste_rows'
+    matcherTagHandoff
+      ? 'paste_rows'
+      : readPassiveCurrentListContacts().length > 0
+        ? 'all_valid'
+        : 'paste_rows'
   );
   const [rawPasteRows, setRawPasteRows] = useState<string>(() => {
     try {
@@ -152,8 +170,12 @@ export function MobileContactsSyncModule(_props: Partial<ModuleViewProps>) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Naming Rule State: clean 3-part default "Name - Position Title - ID"
-  const [tagRoleName, setTagRoleName] = useState('AI ML Engineer');
-  const [tagRoleId, setTagRoleId] = useState(() => formatTodayContactTag());
+  const [tagRoleName, setTagRoleName] = useState(
+    () => matcherTagHandoff?.roleName?.trim() || 'AI ML Engineer'
+  );
+  const [tagRoleId, setTagRoleId] = useState(
+    () => matcherTagHandoff?.roleId?.trim() || formatTodayContactTag()
+  );
   const [usePrefix, setUsePrefix] = useState(false);
   const [tagPrefix, setTagPrefix] = useState('Temp');
   const [tagNameOrder, setTagNameOrder] = useState<ContactTagNameOrder>('name_first');

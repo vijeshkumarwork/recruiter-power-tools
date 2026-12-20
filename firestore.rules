@@ -13,8 +13,31 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isOptionalValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^(|[a-zA-Z0-9_\\-]+)$');
+    }
+
     function isValidMonthKey(monthKey) {
       return monthKey is string && monthKey.size() == 7 && monthKey.matches('^20[0-9]{2}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidTagItem(tags, idx) {
+      return tags.size() <= idx || (tags[idx] is string && tags[idx].size() >= 1 && tags[idx].size() <= 32);
+    }
+
+    function isStringListBounded(tags, maxLen) {
+      return tags is list
+        && tags.size() <= maxLen
+        && isValidTagItem(tags, 0)
+        && isValidTagItem(tags, 1)
+        && isValidTagItem(tags, 2)
+        && isValidTagItem(tags, 3)
+        && isValidTagItem(tags, 4)
+        && isValidTagItem(tags, 5)
+        && isValidTagItem(tags, 6)
+        && isValidTagItem(tags, 7)
+        && isValidTagItem(tags, 8)
+        && isValidTagItem(tags, 9);
     }
 
     function incoming() {
@@ -298,6 +321,108 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidStorageFolder(data, userId, folderId) {
+      return data.keys().hasAll([
+        'id',
+        'uid',
+        'name',
+        'parentId',
+        'color',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'uid',
+        'name',
+        'parentId',
+        'color',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == folderId
+      && isValidId(data.id)
+      && data.uid is string
+      && data.uid == userId
+      && data.uid == request.auth.uid
+      && isValidId(data.uid)
+      && data.name is string
+      && data.name.size() >= 1
+      && data.name.size() <= 80
+      && isOptionalValidId(data.parentId)
+      && data.parentId != folderId
+      && data.color is string
+      && data.color in ['blue', 'indigo', 'emerald', 'amber', 'rose', 'slate']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidStorageFile(data, userId, fileId) {
+      return data.keys().hasAll([
+        'id',
+        'uid',
+        'folderId',
+        'name',
+        'fileType',
+        'mimeType',
+        'sizeBytes',
+        'contentText',
+        'storagePath',
+        'downloadUrl',
+        'storageMode',
+        'tags',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'uid',
+        'folderId',
+        'name',
+        'fileType',
+        'mimeType',
+        'sizeBytes',
+        'contentText',
+        'storagePath',
+        'downloadUrl',
+        'storageMode',
+        'tags',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == fileId
+      && isValidId(data.id)
+      && data.uid is string
+      && data.uid == userId
+      && data.uid == request.auth.uid
+      && isValidId(data.uid)
+      && isOptionalValidId(data.folderId)
+      && data.name is string
+      && data.name.size() >= 1
+      && data.name.size() <= 160
+      && data.fileType is string
+      && data.fileType in ['upload', 'note']
+      && data.mimeType is string
+      && data.mimeType.size() <= 120
+      && data.sizeBytes is int
+      && data.sizeBytes >= 0
+      && data.sizeBytes <= 25000000
+      && data.contentText is string
+      && data.contentText.size() <= 25000
+      && data.storagePath is string
+      && data.storagePath.size() <= 300
+      && data.downloadUrl is string
+      && data.downloadUrl.size() <= 600
+      && data.downloadUrl.matches('^(|https://[^\\s]+)$')
+      && data.storageMode is string
+      && data.storageMode in ['note', 'indexeddb', 'cloud_and_local']
+      && isStringListBounded(data.tags, 10)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // ---------- Collections ----------
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -372,6 +497,75 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']);
 
         allow delete: if false;
+      }
+
+      match /storageFolders/{folderId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(folderId) && isOwner(userId);
+        allow list: if isVerified() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(folderId)
+          && isOwner(userId)
+          && isValidStorageFolder(incoming(), userId, folderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(folderId)
+          && isOwner(userId)
+          && isValidStorageFolder(incoming(), userId, folderId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'parentId',
+            'color',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(folderId) && isOwner(userId);
+      }
+
+      match /storageFiles/{fileId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(fileId) && isOwner(userId);
+        allow list: if isVerified() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && isValidStorageFile(incoming(), userId, fileId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && isValidStorageFile(incoming(), userId, fileId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().fileType == existing().fileType
+          && incoming().mimeType == existing().mimeType
+          && incoming().storagePath == existing().storagePath
+          && incoming().downloadUrl == existing().downloadUrl
+          && incoming().storageMode == existing().storageMode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'folderId',
+            'name',
+            'sizeBytes',
+            'contentText',
+            'tags',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(fileId) && isOwner(userId);
       }
     }
 
