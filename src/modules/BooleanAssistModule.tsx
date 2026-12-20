@@ -383,7 +383,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
 
     const sourceJd = (lastAnalyzedJd || jdInput).trim();
     if (sourceJd.length < 30) {
-      setBreakdownError('Job Description text is needed to load the A & B context box.');
+      setBreakdownError('Job Description text is needed to load the JD breakdown.');
       return;
     }
 
@@ -401,7 +401,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
       };
 
       if (!response.ok || !payload.data?.stage1Rows) {
-        setBreakdownError(payload.error || 'Could not load the A & B context box right now.');
+        setBreakdownError(payload.error || 'Could not load the JD breakdown right now.');
         return;
       }
 
@@ -409,7 +409,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
         prev ? { ...prev, stage1Rows: payload.data?.stage1Rows ?? [] } : prev
       );
     } catch {
-      setBreakdownError('Network error while loading the A & B context box. Please retry.');
+      setBreakdownError('Network error while loading the JD breakdown. Please retry.');
     } finally {
       setIsLoadingBreakdown(false);
     }
@@ -710,7 +710,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
             >
               <Layers className="w-3.5 h-3.5 text-[#2859c5]" aria-hidden="true" />
               <span>
-                {showBreakdown ? 'Hide A & B Context Box' : 'Show A & B Context Box'}
+                {showBreakdown ? 'Hide JD Breakdown' : 'JD Breakdown'}
               </span>
               {showBreakdown ? (
                 <ChevronUp className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
@@ -816,18 +816,18 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
               Turn Any JD Into Ready-to-Use Boolean Strings
             </h2>
             <p className="mt-1.5 max-w-xl text-[13.5px] leading-[1.6] text-slate-500">
-              Paste a Job Description below to jump straight into your 7 Boolean &amp; recruiter blocks. The paragraph-by-paragraph A &amp; B context box stays optional on demand whenever you want to inspect it.
+              Paste a Job Description below to jump straight into your 7 Boolean &amp; recruiter blocks. A paragraph-by-paragraph JD Breakdown stays available on demand whenever you want to inspect it.
             </p>
           </div>
         ) : (
           <div className="space-y-8 pb-2">
-            {/* ON-DEMAND A & B CONTEXT BOX (SEPARATE FEATURE — ONLY LOADED ON CLICK) */}
+            {/* ON-DEMAND JD BREAKDOWN (SEPARATE FEATURE — ONLY LOADED ON CLICK) */}
             {showBreakdown && (
               <div className="rounded-[14px] border border-slate-200/90 bg-slate-50/50 p-4 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                   <div>
                     <h2 className="text-[14px] font-bold text-[#131b2e]">
-                      A &amp; B Context Box (Paragraph-by-Paragraph Breakdown)
+                      JD Breakdown (Paragraph-by-Paragraph)
                     </h2>
                     <p className="text-[12.5px] text-slate-500 mt-0.5">
                       Loaded separately on demand — does not delay or affect your Boolean strings below.
@@ -845,7 +845,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                 {isLoadingBreakdown ? (
                   <div className="rounded-[12px] border border-slate-200/80 bg-white p-6 flex items-center gap-2.5 text-[13.5px] text-slate-600">
                     <Loader2 className="w-4 h-4 text-[#2859c5] animate-spin shrink-0" aria-hidden="true" />
-                    <span>Generating paragraph-by-paragraph A &amp; B context breakdown…</span>
+                    <span>Generating paragraph-by-paragraph JD breakdown…</span>
                   </div>
                 ) : breakdownError ? (
                   <div className="rounded-[10px] border border-red-200 bg-red-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -865,7 +865,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6">
                     <div className="rounded-t-[12px] border border-slate-200/90 bg-slate-100/70 px-5 py-3.5">
                       <h3 className="text-[14px] font-bold text-[#131b2e]">
-                        A · Original JD
+                        Original JD
                       </h3>
                       <p className="text-[12px] text-slate-500 mt-0.5">
                         Exact JD paragraphs &amp; bulleted sections
@@ -874,10 +874,10 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
 
                     <div className="hidden lg:block rounded-t-[12px] border border-slate-200/90 bg-slate-100/70 px-5 py-3.5">
                       <h3 className="text-[14px] font-bold text-[#131b2e]">
-                        B · Context, Primary &amp; Secondary Skills
+                        Extracted Skills &amp; Context
                       </h3>
                       <p className="text-[12px] text-slate-500 mt-0.5">
-                        Extracted expectation, must-have &amp; preferred signals per paragraph
+                        Expectation, must-have &amp; preferred signals per paragraph
                       </p>
                     </div>
 
@@ -906,7 +906,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                             }`}
                           >
                             <div className="lg:hidden text-[11px] font-bold uppercase tracking-[0.04em] text-[#2859c5]">
-                              B · Context, Primary &amp; Secondary Skills
+                              Extracted Skills &amp; Context
                             </div>
 
                             <p className="text-[13.5px] leading-[1.55] text-[#131b2e]">
@@ -948,15 +948,15 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
                     Recommended Boolean Strings Based on the Job Description
                   </h2>
                   <p className="text-[13px] text-slate-500">
-                    (Curious how the core engine structured these?{' '}
+                    (Want to see how each JD paragraph mapped to skills?{' '}
                     <button
                       type="button"
                       onClick={() => void handleToggleBreakdown()}
                       className="font-semibold text-[#2859c5] hover:underline cursor-pointer"
                     >
                       {showBreakdown
-                        ? 'Hide the A & B context box'
-                        : 'Show the A & B context box'}
+                        ? 'Hide JD breakdown'
+                        : 'View JD breakdown'}
                     </button>
                     )
                   </p>
@@ -1314,36 +1314,30 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
             />
           </div>
 
-          <div className="flex items-center justify-between md:justify-end gap-2 shrink-0 px-0.5">
-            <span className="text-[11.5px] text-slate-400 tabular-nums whitespace-nowrap">
-              {jdInput.trim().length.toLocaleString()} / 18,000
-            </span>
+          <div className="flex items-center justify-end gap-2 shrink-0 px-0.5">
+            <button
+              type="button"
+              onClick={handleClear}
+              disabled={!jdInput && !result && !isAnalyzing}
+              className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 hover:bg-slate-50 disabled:opacity-50 px-3 h-[40px] text-[13px] font-medium text-slate-700 transition cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Clear</span>
+            </button>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleClear}
-                disabled={!jdInput && !result && !isAnalyzing}
-                className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 hover:bg-slate-50 disabled:opacity-50 px-3 h-[40px] text-[13px] font-medium text-slate-700 transition cursor-pointer whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Clear</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isAnalyzing}
-                onClick={() => void handleAnalyze()}
-                className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#2859c5] hover:bg-[#1e4ab0] disabled:opacity-60 px-4 h-[40px] text-[13px] font-semibold text-white transition cursor-pointer whitespace-nowrap"
-              >
-                {isAnalyzing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span>{isAnalyzing ? 'Analyzing…' : 'Analyze JD'}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={isAnalyzing}
+              onClick={() => void handleAnalyze()}
+              className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#2859c5] hover:bg-[#1e4ab0] disabled:opacity-60 px-4 h-[40px] text-[13px] font-semibold text-white transition cursor-pointer whitespace-nowrap"
+            >
+              {isAnalyzing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{isAnalyzing ? 'Building…' : 'Get Boolean String'}</span>
+            </button>
           </div>
         </div>
       </section>
