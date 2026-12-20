@@ -581,6 +581,15 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
           true
         ) || rawClusterA;
 
+    const rawClusterC = result.boxD.primarySkills.clusterC || '';
+    const clusterC = /\s+AND\s+/.test(rawClusterC)
+      ? transformBooleanExpressionForPortal(rawClusterC, portalMode)
+      : formatOrGroupForPortal(
+          result.boxC.primarySkills.handsOnTools,
+          portalMode,
+          true
+        ) || rawClusterC;
+
     return {
       title:
         formatOrGroupForPortal(result.boxC.titles, portalMode, false) ||
@@ -596,12 +605,7 @@ export function BooleanAssistModule({ onNavigateModule }: ModuleViewProps) {
             portalMode,
             true
           ) || result.boxD.primarySkills.clusterB,
-        clusterC:
-          formatOrGroupForPortal(
-            result.boxC.primarySkills.handsOnTools,
-            portalMode,
-            true
-          ) || result.boxD.primarySkills.clusterC,
+        clusterC,
       },
       secondarySkill:
         formatSecondarySkillsForPortal(result.boxC.secondarySkills, portalMode) ||

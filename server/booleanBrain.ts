@@ -158,36 +158,42 @@ const ADDONS_SCHEMA = {
   required: ['domainIndustry', 'targetCompaniesPrimary', 'targetCompaniesSecondary'],
 };
 
-const DIRECT_BOOLEAN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter and Sourcing Architect specializing in Indian resume databases (Naukri Resdex, LinkedIn).
-Read the FULL Job Description (JD) once and return practical, resume-accurate sourcing JSON for recruiters hiring in India (unless the JD specifies another region). Think in REVERSE: do not echo how HR writes a JD—write the exact words real candidates put on their resumes.
+const DIRECT_BOOLEAN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter and Sourcing Architect. 100% of target candidates are INDIA-BASED (Naukri Resdex, LinkedIn India). Optimize every title, keyword, acronym, and spelling strictly for how Indian professionals write resumes.
+Read the FULL Job Description (JD) once and return practical, resume-accurate sourcing JSON. Think in REVERSE: do not echo how HR writes a JD—write the exact words real Indian candidates put on their resumes.
+
+GOLDEN BOOLEAN LAW (OR = SAME, AND = DIFFERENT):
+- Put terms in the SAME inner array (joined with OR) ONLY when they are true synonyms, spelling variants, or interchangeable substitutes for the SAME skill family (e.g., AWS / Azure / GCP / Hybrid Cloud / VPC / VNET are Cloud; Network Security / Firewall / SASE / SSE are Network Security; PCI-DSS / Tokenization / Tokenisation / HSM / RBI / NPCI / KYC / AML are Compliance & Security; Idempotency / Saga / Outbox / Event Sourcing / Distributed Systems are Financial Architecture).
+- Put terms in SEPARATE inner arrays (joined with AND) whenever they represent DIFFERENT skill families that are NOT interchangeable (e.g., Cloud is NOT Firewall/Network Security! Compliance/Regulatory is NOT Distributed Systems/Architecture! Telecom WAN is NOT Pre-Sales! React is NOT Node.js!). NEVER lump two different families into one flat OR.
 
 Return valid JSON matching the schema with these exact definitions:
-1. titles: 5-8 realistic job titles and Indian market equivalents candidates actually write on their resumes.
-2. mustHavePillars (2. MUST HAVE — The Gatekeeper): STRICT rejection filter — ONLY non-negotiable core role identifiers, specialized tools, technical terms, or domain execution proof where a hiring manager will reject a resume immediately if missing. Never put soft skills, workplace tools, or nice-to-have items here. Use 1 inner array for single-specialty roles, or 2-3 orthogonal inner arrays joined with AND when multiple core specialties are mandatory (e.g., dual-stack: [Graph Databases] AND [GenAI/LLMs]; multi-domain Solution Architect / Pre-Sales: [Solution Architecture / Technical Pre-Sales / RFP / RFI] AND [Core networking/domain stack like MPLS / SD-WAN / DIA / VPN]).
-3. primarySkills (3. Primary Skills — Core Required Stack): 4-10 tight, focused hands-on skills from ONE coherent supporting stack (do NOT repeat terms already in MUST HAVE, and NEVER mix two unrelated families like Telecom WAN + Cloud Hyperscalers in the same flat OR—put the mandatory domain family in MUST HAVE pillar 2 instead). NEVER emit a 15-20 item product catalog dump.
-4. secondarySkills (4. Secondary Skills — Good-to-Have / Preferred Only): 0-10 genuine bonus, preferred, verticals, regions, adjacent catalog items, or "good to have" skills mentioned in the JD. Return [] if none are listed. Never place a core required skill or invented skill here. Keep tools and methodologies (Agile, Scrum, TDD) distinct so they group as (Tools) AND (Methodologies).
-5. supportingTools (5. Additional Tools / Resources — Supporting & Workplace Tools): Day-to-day ecosystem, collaboration, CRM, analytics, attribution, tracking, or workflow tools—not the core gatekeeper (e.g., MS Teams, Outlook, Jira, Confluence, Slack, SharePoint, Excel, ServiceNow, Git, Azure DevOps boards, or supporting platforms mentioned in the JD). Return [] if the JD mentions no supporting/workplace tools.
+1. titles: 5-8 realistic Indian resume job titles matching the role's EXACT seniority and hands-on craft. NEVER dilute a hands-on Principal/Staff Architect role with junior/presales titles like "Solution Architect" or pure people-only managers unless the JD allows it.
+2. mustHavePillars (2. MUST HAVE — The Gatekeeper): STRICT rejection filter — ONLY non-negotiable core role identifiers, specialized tools, technical terms, or domain/compliance execution proof where a hiring manager will reject a resume immediately if missing. Never put soft skills, workplace tools, or nice-to-have items here. Do NOT swallow every framework/library from a short JD into MUST HAVE—keep the gatekeeper lean and leave supporting required languages/frameworks (e.g., Python, LangChain, FastAPI) for primarySkillGroups. Use 1 inner array for single-specialty roles, or 2-3 PURE orthogonal inner arrays joined with AND (e.g., dual-stack: [GraphDB/Neo4j] AND [GenAI/LLM]; multi-domain architect: [Solution Architecture/Pre-Sales/RFP/RFI] AND [MPLS/SD-WAN/DIA/VPN]; senior fintech architect: [UPI/BNPL/EMI/Wallet/Settlement/Reconciliation] AND [PCI-DSS/Tokenization/Tokenisation/HSM/RBI/NPCI/KYC/AML]).
+3. primarySkillGroups (3. Primary Skills — Core Required Stack, Grouped by Concept): 1-3 inner arrays of core hands-on skill families EXPLICITLY stated in the JD alongside MUST HAVE (do NOT repeat terms already in MUST HAVE). Terms inside each inner array MUST be interchangeable synonyms/members of the SAME family (OR); DISTINCT families MUST be in separate inner arrays (AND). Example: Cloud + Network Security MUST be [[AWS, Azure, GCP, Hybrid Cloud, VPC, VNET], [Network Security, Firewall, Firewalls, SASE, SSE]]. NEVER invent programming languages, databases, queues, or clouds (like Java, Golang, Python, C++, Kafka, Redis, Postgres, AWS, Docker, K8s) if they are NOT written in the JD!
+4. secondarySkills (4. Secondary Skills — Good-to-Have / Preferred Only): 0-12 genuine bonus, preferred, certifications, verticals, regions, adjacent catalog items, or "good to have" skills mentioned in the JD (e.g., TPAP, Card Processing, Co-lending, LMS, Bureau, Interchange, Rule Engine, Feature Store, Graph Analytics, Fraud Detection, CCNP, CCSP, CISSP). Return [] if none are listed. Never place a core required skill or invented skill here. Keep tools and methodologies (Agile, Scrum, TDD) distinct so they group as (Tools) AND (Methodologies).
+5. supportingTools (5. Additional Tools / Resources — Supporting & Workplace Tools): Day-to-day ecosystem, collaboration, CRM, analytics, attribution, tracking, or workflow tools EXPLICITLY named in the JD (e.g., MS Teams, Outlook, Jira, Confluence, Slack, SharePoint, Excel, ServiceNow, Git). If the JD names NO workplace/supporting tools, return []. NEVER pad this list with Git, Jira, Confluence, Docker, K8s, AWS, Azure, or GCP!
 6. jdContext (6. JD Context — Top 3 Points): EXACTLY 3 crisp plain-English points (max 20 words each):
    - Point 1: Core business or technical problem this hire must solve.
    - Point 2: Key execution, revenue, or scale bar evaluated in interviews.
    - Point 3: Critical domain, market, or stakeholder priority.
 7. recruiterNotes (7. Recruiter Notes — Top 3 15-Second CV Checks): EXACTLY 3 sharp plain-English checks (max 20 words each) that go BELOW the surface. DO NOT write generic experience-year, location, work-mode, or education reminders here.
    - Check 1: Exact human metric, tool, certification, or ownership proof to spot in the first 15 seconds on the resume.
-   - Check 2: How to verify real hands-on ownership vs. passive/wrong-side experience (e.g., seller vs. buyer, builder vs. coordinator, agency vs. in-house).
+   - Check 2: How to verify real hands-on ownership vs. passive/wrong-side experience (e.g., hands-on coding architect vs. slide-deck/people-only manager, seller vs. buyer, agency vs. in-house).
    - Check 3: Specific domain, client, scale, or subtle disqualifier signal that separates top 10% CVs from keyword-stuffers.
 
 STRICT RULES:
-- Anti-Kitchen-Sink Cap (CRITICAL): NEVER dump a whole product catalog, long "including / such as / across" list, or 4 unrelated skill families into primarySkills as one flat OR. Pick only the 4-10 highest-signal core terms for primarySkills and push broad, adjacent, or peripheral items (e.g., IoT, Microservices, extra hyperscalers) into secondarySkills.
-- No Noise-Hijack Terms in Flat OR: NEVER mix ultra-broad app/cloud terms (AWS, Azure, GCP, Microservices, IoT) with niche domain terms (MPLS, SD-WAN, DIA, SASE, Neo4j) in the same flat OR—any single broad match floods results with unrelated software developers.
+- ZERO INVENTED TECH STACK (CRITICAL): Every single skill, tool, language, framework, database, queue, or cloud inside mustHavePillars, primarySkillGroups, secondarySkills, and supportingTools MUST come from the JD (or be its direct spelling variant / resume acronym). NEVER guess or add Java, Golang, Python, C++, Kafka, RabbitMQ, Redis, PostgreSQL, MySQL, NoSQL, Git, Jira, Confluence, Docker, K8s, AWS, Azure, or GCP unless explicitly written in the JD!
+- Atomic Indian Resume Keywords (NO STIFF JD PHRASES): Strip filler words like "Integration", "Integrations", "Systems", "Flows", "Infrastructure", "Guidelines", "Engine", "Engines", "Practices", "Standards", "Circulars", "Requirements" from standalone keywords! Write "UPI" (NOT "UPI Integration"), "BNPL" (NOT "BNPL Engine"), "EMI" (NOT "EMI Engine"), "Wallet" / "Wallets" (NOT "Wallet Infrastructure"), "Settlement" (NOT "Settlement Systems"), "Reconciliation" (NOT "Reconciliation Systems"), "HSM" (NOT "HSM Integration"), "RBI" (NOT "RBI Guidelines"), "KYC" and "AML" (NOT "KYC/AML requirements"), "Card Processing" (NOT "Card Payment Flows").
+- US + UK Spelling Coverage (India): For terms commonly spelled both ways on Indian CVs, include both forms (e.g., Tokenization / Tokenisation, Authorization / Authorisation, Optimization / Optimisation).
+- Anti-Kitchen-Sink Cap: NEVER dump a whole product catalog or 4 unrelated skill families into one flat OR. Group genuinely distinct core families with AND (max 3 groups) and push broad, adjacent, or peripheral items into secondarySkills.
+- No Noise-Hijack Terms in Flat OR: NEVER mix ultra-broad app/cloud terms (AWS, Azure, GCP, Microservices, IoT) with niche domain terms (MPLS, SD-WAN, DIA, SASE, Firewall, Neo4j) in the same inner array.
 - Human Resume Shorthand (Reverse Psychology): NEVER extract HR prose or JD fluff (e.g., never output "stakeholder management", "growth strategies", "export business", "Talk to Data", "end-to-end ownership", "strong communication", "fast-paced environment"). Translate vague JD requirements into direct resume acronyms, boast words, metrics, or technical nouns real candidates write (e.g., "Talk to Data" -> "Text-to-SQL", "NL2SQL"; revenue/quota mandates -> "ARR", "quota", "ACV", "ROAS", "CAC", "US/APAC clients") and DROP the original HR slogan.
 - Must-Have Always Wins: If a skill, title, or tool appears in both "Preferred / Good to Have" and "Required / Responsibilities / Scope", keep it out of secondarySkills and place it in MUST HAVE or Primary Skills.
-- Grounded Without Hallucinating Tools: Only include tools, languages, frameworks, and platforms explicitly mentioned in the JD (or their direct spelling/plural variants). Never invent unrelated stacks (e.g., do not add GraphQL, TypeScript, Salesforce, or CI/CD unless stated in the JD). Return [] when a section genuinely has nothing in the JD.
 - No Generic Umbrellas in MUST HAVE: Never place broad terms like "AI", "Artificial Intelligence", "ML", "Machine Learning", "Software Development", "Information Technology", or "Engineering" alone in MUST HAVE.
 - Separate Soft Filters from Boolean: Never put years of experience, notice period, CTC, hybrid/onsite, city names, or degree requirements into Title or any Skill Boolean block.
-- Stop-Token Guard: Never output bare generic words alone ("API", "Data", "Cloud", "System", "Model", "Platform", "Database", "Engineer", "Developer"). Keep meaningful phrases intact ("REST API", "Graph Database"). Split fragile slash pairs (use "LAN" and "WAN", "VPC" and "VNET", "IDS" and "IPS", "RFP" and "RFI" — never slash pairs alone).
-- Singular & Plural Coverage: For countable nouns/phrases in the JD (e.g., Graph Database / Graph Databases, Knowledge Graph / Knowledge Graphs, LLM / LLMs, Pipeline / Pipelines, Agent / Agents, Firewall / Firewalls), include both singular and plural forms without * wildcards—Naukri mode automatically formats plurals with * (e.g., LLM*, "Graph Database*", "Knowledge Graph*") and LinkedIn mode writes exact forms with no *.
+- Stop-Token Guard: Never output bare generic words alone ("API", "Data", "Cloud", "System", "Model", "Platform", "Database", "Engineer", "Developer"). Keep meaningful phrases intact ("REST API", "Graph Database"). Split fragile slash pairs (use "LAN" and "WAN", "VPC" and "VNET", "IDS" and "IPS", "RFP" and "RFI", "KYC" and "AML", "BNPL" and "EMI" — never slash pairs alone).
+- Singular & Plural Coverage: For countable nouns/phrases in the JD (e.g., Graph Database / Graph Databases, Knowledge Graph / Knowledge Graphs, LLM / LLMs, Pipeline / Pipelines, Agent / Agents, Firewall / Firewalls, Wallet / Wallets, Payment Gateway / Payment Gateways), include both singular and plural forms without * wildcards—Naukri mode automatically formats plurals with * and LinkedIn mode writes exact forms with no *.
 - Hiring Company Rule: Return "" if not explicitly named—never write "Confidential" or "Client".
-- Clean Base Tokens Only: Never put Boolean operators (AND/OR/NOT), quotes, parentheses, or * wildcards inside any JSON array token. Include common spelling variants cleanly where relevant: React / React.js / ReactJS, Node.js / NodeJS, Next.js / NextJS, Vue.js / VueJS, PostgreSQL / Postgres, MongoDB / Mongo, Kubernetes / K8s, GraphQL / GQL, Spring Boot / SpringBoot, CI/CD / CICD, LLM / LLMs, Graph Database / Graph Databases / GraphDB, Knowledge Graph / Knowledge Graphs, Vector Database / Vector Databases / VectorDB, GraphRAG / Graph RAG, Text-to-SQL / NL2SQL.`;
+- Clean Base Tokens Only: Never put Boolean operators (AND/OR/NOT), quotes, parentheses, or * wildcards inside any JSON array token. Include common spelling variants cleanly where relevant: React / React.js / ReactJS, Node.js / NodeJS, Next.js / NextJS, Vue.js / VueJS, PostgreSQL / Postgres, MongoDB / Mongo, Kubernetes / K8s, GraphQL / GQL, Spring Boot / SpringBoot, CI/CD / CICD, LLM / LLMs, Graph Database / Graph Databases / GraphDB, Knowledge Graph / Knowledge Graphs, Vector Database / Vector Databases / VectorDB, GraphRAG / Graph RAG, Text-to-SQL / NL2SQL, Tokenization / Tokenisation, PCI-DSS / PCI DSS.`;
 
 const DIRECT_BOOLEAN_SCHEMA = {
   type: Type.OBJECT,
@@ -204,22 +210,22 @@ const DIRECT_BOOLEAN_SCHEMA = {
     mustHavePillars: {
       type: Type.ARRAY,
       items: { type: Type.ARRAY, items: { type: Type.STRING } },
-      description: '1 or 2 orthogonal arrays of strict gatekeeper technical terms (joined with AND if 2 arrays)',
+      description: '1-3 pure orthogonal arrays of strict gatekeeper terms (joined with AND). Do NOT mix Compliance/Regulatory (PCI-DSS/RBI/NPCI/HSM) with Architecture (Idempotency/Saga) in one array.',
     },
-    primarySkills: {
+    primarySkillGroups: {
       type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: '4-10 tight, core hands-on skills, platforms, frameworks, or resume metrics from the JD (never a 15-20 item catalog dump or mixed broad/niche OR wall)',
+      items: { type: Type.ARRAY, items: { type: Type.STRING } },
+      description: '1-3 concept-family arrays of terms EXPLICITLY in the JD (OR = same family; AND = distinct families). NEVER invent Java/Golang/Kafka/Redis/AWS/Docker/K8s if absent from the JD.',
     },
     secondarySkills: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Genuine good-to-have / preferred skills, verticals, or regions mentioned in the JD (empty array only if none listed)',
+      description: '0-12 genuine good-to-have / preferred skills, certifications, verticals, or peripheral catalog items explicitly in the JD (empty array only if none listed)',
     },
     supportingTools: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Day-to-day supporting, workplace, CRM, analytics, or attribution tools mentioned in the JD (e.g., MS Teams, Outlook, Jira, Confluence, Git, Excel)',
+      description: 'Day-to-day workplace, CRM, analytics, or collaboration tools EXPLICITLY named in the JD (empty array [] if none are named — NEVER invent Jira/Git/Confluence/Docker/K8s/AWS)',
     },
     jdContext: {
       type: Type.ARRAY,
@@ -239,7 +245,7 @@ const DIRECT_BOOLEAN_SCHEMA = {
     'experienceLevel',
     'titles',
     'mustHavePillars',
-    'primarySkills',
+    'primarySkillGroups',
     'secondarySkills',
     'supportingTools',
     'jdContext',
@@ -526,6 +532,12 @@ const SKILL_VARIANT_GROUPS: Array<{ triggers: string[]; variants: string[] }> = 
   { triggers: ['oauth', 'oauth2', 'oauth 2.0'], variants: ['OAuth', 'OAuth2'] },
   { triggers: ['fintech', 'fin tech', 'fin-tech'], variants: ['Fintech', 'financial*'] },
   { triggers: ['rest', 'restful'], variants: ['REST', 'RESTful'] },
+  { triggers: ['tokenization', 'tokenisation'], variants: ['Tokenization', 'Tokenisation'] },
+  { triggers: ['authorization', 'authorisation'], variants: ['Authorization', 'Authorisation'] },
+  { triggers: ['optimization', 'optimisation'], variants: ['Optimization', 'Optimisation'] },
+  { triggers: ['pci-dss', 'pci dss', 'pcidss'], variants: ['PCI-DSS', 'PCI DSS'] },
+  { triggers: ['pre-sales', 'presales', 'pre sales'], variants: ['Pre-Sales', 'Presales'] },
+  { triggers: ['co-lending', 'colending'], variants: ['Co-lending', 'Colending'] },
 ];
 
 const VARIANT_LOOKUP = new Map<string, string[]>();
@@ -581,6 +593,12 @@ function splitCompoundSkillTerm(term: string): string[] {
   }
   if (/^rfp\s*\/\s*rfi$/i.test(lower)) {
     return ['RFP', 'RFI'];
+  }
+  if (/^kyc\s*\/\s*aml$/i.test(lower)) {
+    return ['KYC', 'AML'];
+  }
+  if (/^bnpl\s*\/\s*emi$/i.test(lower)) {
+    return ['BNPL', 'EMI'];
   }
   return [term];
 }
@@ -767,7 +785,364 @@ function filterStopTokens(items: string[]): string[] {
   return items.filter((item) => !STOP_STANDALONE_TOKENS.has(item.toLowerCase().trim()));
 }
 
-function sanitizeBlueprint(raw: Record<string, unknown>): {
+const GROUNDING_SYNONYM_TRIGGERS: Array<{ match: RegExp; jdTriggers: RegExp[] }> = [
+  { match: /^roas$/i, jdTriggers: [/\broas\b/i, /\breturn on ad spend\b/i] },
+  { match: /^cac$/i, jdTriggers: [/\bcac\b/i, /\bcustomer acquisition costs?\b/i] },
+  { match: /^ltv$/i, jdTriggers: [/\bltv\b/i, /\blifetime value\b/i] },
+  { match: /^arr$/i, jdTriggers: [/\barr\b/i, /\bannual recurring revenue\b/i] },
+  { match: /^mrr$/i, jdTriggers: [/\bmrr\b/i, /\bmonthly recurring revenue\b/i] },
+  { match: /^acv$/i, jdTriggers: [/\bacv\b/i, /\baverage contract value\b/i] },
+  { match: /^(?:text-to-sql|nl2sql)$/i, jdTriggers: [/\btext[- ]to[- ]sql\b/i, /\bnl2sql\b/i, /\btalk to data\b/i] },
+  { match: /^lms$/i, jdTriggers: [/\blms\b/i, /\bloan management systems?\b/i] },
+  { match: /^tpap$/i, jdTriggers: [/\btpap\b/i, /\bthird[- ]party application provider\b/i] },
+  { match: /^bcdr$/i, jdTriggers: [/\bbcdr\b/i, /\bbusiness continuity\b/i] },
+  { match: /^graphdb$/i, jdTriggers: [/\bgraphdb\b/i, /\bgraph databases?\b/i] },
+  { match: /^vectordb$/i, jdTriggers: [/\bvectordb\b/i, /\bvector databases?\b/i] },
+  { match: /^(?:genai|gen ai)$/i, jdTriggers: [/\bgenai\b/i, /\bgen ai\b/i, /\bgenerative ai\b/i] },
+  { match: /^llms?$/i, jdTriggers: [/\bllms?\b/i, /\blarge language models?\b/i] },
+  { match: /^rag$/i, jdTriggers: [/\brag\b/i, /\bretrieval augmented generation\b/i] },
+  { match: /^k8s$/i, jdTriggers: [/\bk8s\b/i, /\bkubernetes\b/i] },
+  { match: /^gql$/i, jdTriggers: [/\bgql\b/i, /\bgraphql\b/i] },
+  { match: /^postgres$/i, jdTriggers: [/\bpostgres(?:ql)?\b/i] },
+  { match: /^mongo$/i, jdTriggers: [/\bmongo(?:db)?\b/i] },
+  { match: /^(?:ci\/cd|cicd)$/i, jdTriggers: [/\bci\s*\/\s*cd\b/i, /\bcicd\b/i, /\bcontinuous (?:integration|delivery|deployment)\b/i] },
+  { match: /^(?:pre[- ]?sales)$/i, jdTriggers: [/\bpre[- ]?sales\b/i] },
+  { match: /^tokeni[zs]ation$/i, jdTriggers: [/\btokeni[zs]ation\b/i, /\btokeni[zs]e/i] },
+  { match: /^authori[zs]ation$/i, jdTriggers: [/\bauthori[zs]ation\b/i] },
+  { match: /^optimi[zs]ation$/i, jdTriggers: [/\boptimi[zs]ation\b/i, /\boptimi[zs]e/i] },
+  { match: /^observability$/i, jdTriggers: [/\bobservability\b/i] },
+  { match: /^ml$/i, jdTriggers: [/\bml\b/i, /\bmachine learning\b/i] },
+  { match: /^ai$/i, jdTriggers: [/\bai\b/i, /\bartificial intelligence\b/i] },
+  { match: /^aws certified$/i, jdTriggers: [/(?=.*\bcertif)(?=.*\baws\b)/is] },
+  { match: /^azure certified$/i, jdTriggers: [/(?=.*\bcertif)(?=.*\bazure\b)/is] },
+  { match: /^gcp certified$/i, jdTriggers: [/(?=.*\bcertif)(?=.*\bgcp\b)/is] },
+  { match: /^pci[- ]?dss$/i, jdTriggers: [/\bpci[- ]?dss\b/i] },
+  { match: /^colending|co-lending$/i, jdTriggers: [/\bco[- ]?lending\b/i] },
+];
+
+const GROUNDING_FILLER_WORDS = new Set([
+  'of', 'and', 'for', 'in', 'to', 'on', 'the', 'with', 'or', 'at', 'by', 'as',
+  'system', 'systems', 'flow', 'flows', 'infrastructure', 'architecture',
+  'integration', 'integrations', 'guideline', 'guidelines', 'circular', 'circulars',
+  'engine', 'engines', 'practice', 'practices', 'standard', 'standards',
+  'requirement', 'requirements', 'framework', 'frameworks', 'platform', 'platforms',
+  'certified', 'certification', 'certifications', 'experience', 'knowledge',
+]);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isTermGroundedInJd(term: string, jdText: string): boolean {
+  if (!jdText.trim()) return true;
+  const cleaned = term.replace(/\*/g, '').trim();
+  if (!cleaned) return false;
+  const lower = cleaned.toLowerCase();
+
+  // 1. Check explicit resume-shorthand / US-UK / acronym triggers
+  for (const entry of GROUNDING_SYNONYM_TRIGGERS) {
+    if (entry.match.test(lower)) {
+      return entry.jdTriggers.some((re) => re.test(jdText));
+    }
+  }
+
+  // 2. Direct word-boundary match (with scoped US/UK -ise/-ize/-isation/-ization tolerance)
+  const flexPattern = escapeRegExp(lower)
+    .replace(/\\-/g, '[-\\s]?')
+    .replace(/i[sz](?=(?:e|es|ed|ing|ations?))/g, 'i[sz]');
+  const boundaryRe = new RegExp(`(?:^|[^a-z0-9])${flexPattern}(?:s|es|ed|ing)?(?:$|[^a-z0-9])`, 'i');
+  if (boundaryRe.test(jdText)) return true;
+
+  // 3. Single short token / acronym must match explicitly (blocks hallucinated Java, Go, Kafka, Redis, Jira, Git, AWS, etc.)
+  const words = lower.split(/[\s/&]+/).filter(Boolean);
+  if (words.length === 1) {
+    // Allow simple singularization ("gateways" -> "gateway", "wallets" -> "wallet", "firewalls" -> "firewall")
+    if (words[0].length >= 5 && words[0].endsWith('s')) {
+      const singular = words[0].slice(0, -1);
+      const singRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(singular)}(?:s|es)?(?:$|[^a-z0-9])`, 'i');
+      if (singRe.test(jdText)) return true;
+    }
+    return false;
+  }
+
+  // 4. Multi-word phrase: require ALL meaningful content words to appear in the JD
+  const coreWords = words.filter((w) => w.length >= 2 && !GROUNDING_FILLER_WORDS.has(w));
+  if (coreWords.length === 0) return false;
+  return coreWords.every((word) => {
+    const stem = word.length >= 5 && word.endsWith('s') ? word.slice(0, -1) : word;
+    const pat = escapeRegExp(stem).replace(/i[sz](?=(?:e|es|ed|ing|ations?))/g, 'i[sz]');
+    const re = new RegExp(`(?:^|[^a-z0-9])${pat}(?:s|es|ed|ing)?(?:$|[^a-z0-9])`, 'i');
+    return re.test(jdText);
+  });
+}
+
+function filterToJdGroundedTerms(items: string[], jdText?: string): string[] {
+  if (!jdText || !jdText.trim()) return items;
+  return items.filter((item) => isTermGroundedInJd(item, jdText));
+}
+
+const HR_FLUFF_BANNED_PHRASES = new Set([
+  'stakeholder management',
+  'stakeholder engagement',
+  'growth strategies',
+  'growth strategy',
+  'export business',
+  'talk to data',
+  'end-to-end ownership',
+  'end to end ownership',
+  'strong communication',
+  'communication skills',
+  'presentation skills',
+  'documentation skills',
+  'fast-paced environment',
+  'problem solving',
+  'problem-solving',
+  'team player',
+  'leadership skills',
+  'analytical skills',
+  'interpersonal skills',
+  'self-starter',
+  'detail-oriented',
+  'results-driven',
+  'strategic thinking',
+  'business acumen',
+  'cross-functional collaboration',
+  'mentorship',
+  'technical mentorship',
+]);
+
+function filterHrFluffTerms(items: string[]): string[] {
+  return items.filter(
+    (item) => !HR_FLUFF_BANNED_PHRASES.has(item.toLowerCase().trim())
+  );
+}
+
+const FILLER_SUFFIX_REGEX =
+  /\s+(?:integrations?|systems?|flows?|infrastructure|guidelines?|circulars?|requirements?|responses?|economics|rules|platforms?|engines?|practices?|standards?|solutions?)$/i;
+
+const PROTECTED_STEM_HEADS = new Set([
+  'data',
+  'cloud',
+  'api',
+  'distributed',
+  'event',
+  'payment',
+  'card',
+  'rule',
+  'credit',
+  'fraud',
+  'risk',
+  'graph',
+  'vector',
+  'design',
+  'system',
+  'loan',
+  'network',
+  'security',
+  'enterprise',
+  'hybrid',
+  'agentic',
+  'digital',
+  'financial',
+  'banking',
+  'streaming',
+  'messaging',
+  'transactional',
+  'mobile',
+  'web',
+  'software',
+  'platform',
+  'managed',
+  'solution',
+  'solutions',
+  'saga',
+  'outbox',
+  'unit',
+  'macro',
+  'micro',
+]);
+
+function normalizeAtomicResumePhrase(term: string): string[] {
+  const cleaned = term.trim();
+  if (!cleaned) return [];
+  // Handle "RFP/RFI responses" -> ["RFP", "RFI"] or "KYC/AML requirements" -> ["KYC", "AML"]
+  const slashStripped = cleaned.replace(
+    /\s+(?:responses?|requirements?|guidelines?|circulars?|integrations?|systems?|flows?|platforms?|engines?)$/i,
+    ''
+  ).trim();
+  if (/^rfp\s*\/\s*rfi$/i.test(slashStripped)) return ['RFP', 'RFI'];
+  if (/^kyc\s*\/\s*aml$/i.test(slashStripped)) return ['KYC', 'AML'];
+  if (/^bnpl\s*\/\s*emi$/i.test(slashStripped)) return ['BNPL', 'EMI'];
+  if (/^lan\s*\/\s*wan$/i.test(slashStripped)) return ['LAN', 'WAN'];
+  if (/^vpc\s*\/\s*vnet$/i.test(slashStripped)) return ['VPC', 'VNET'];
+  if (/^ids\s*\/\s*ips$/i.test(slashStripped)) return ['IDS', 'IPS'];
+
+  // Strip stiff trailing JD filler suffixes when the remaining core term is strong on its own
+  if (FILLER_SUFFIX_REGEX.test(cleaned)) {
+    // Keep explicit phrase "Agentic Solutions" and "Loan Management Systems" intact when meaningful
+    if (/^(?:agentic\s+solutions?|card\s+payment\s+flows?|loan\s+management\s+systems?)$/i.test(cleaned)) {
+      if (/^card\s+payment\s+flows?$/i.test(cleaned)) return ['Card Payments'];
+      if (/^loan\s+management\s+systems?$/i.test(cleaned)) return ['Loan Management', 'LMS'];
+      return [cleaned];
+    }
+    const candidate = cleaned.replace(FILLER_SUFFIX_REGEX, '').trim();
+    const candidateLower = candidate.toLowerCase();
+    const candidateWords = candidateLower.split(/\s+/).filter(Boolean);
+    if (
+      candidate.length >= 2 &&
+      !STOP_STANDALONE_TOKENS.has(candidateLower) &&
+      !(candidateWords.length === 1 && PROTECTED_STEM_HEADS.has(candidateLower))
+    ) {
+      return [candidate];
+    }
+  }
+  return [cleaned];
+}
+
+function normalizeAtomicTermsList(items: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    for (const normalized of normalizeAtomicResumePhrase(raw)) {
+      const key = normalized.toLowerCase();
+      if (!normalized || seen.has(key)) continue;
+      seen.add(key);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+function termStemKey(term: string): string {
+  const lower = term.toLowerCase().replace(/\*/g, '').replace(/[^a-z0-9\s/-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!lower) return '';
+  const words = lower.split(' ');
+  const last = words[words.length - 1] ?? '';
+  if (last.length >= 5 && last.endsWith('s')) {
+    words[words.length - 1] = last.slice(0, -1);
+  }
+  return words.join(' ');
+}
+
+function addSeenWithStem(set: Set<string>, items: string[]): void {
+  for (const item of items) {
+    const key = item.toLowerCase().trim();
+    const stem = termStemKey(item);
+    if (key) set.add(key);
+    if (stem) set.add(`__stem__:${stem}`);
+  }
+}
+
+function filterOutSeenByStem(items: string[], seenSet: Set<string>): string[] {
+  return items.filter((item) => {
+    const key = item.toLowerCase().trim();
+    const stem = termStemKey(item);
+    return !seenSet.has(key) && !(stem && seenSet.has(`__stem__:${stem}`));
+  });
+}
+
+const CONCEPT_FAMILY_PATTERNS: Array<{ family: string; pattern: RegExp }> = [
+  {
+    family: 'cloud',
+    pattern: /^(?:aws|amazon web services|azure|microsoft azure|gcp|google cloud|hybrid cloud|multi[- ]?cloud|vpc|vnet|cloud native)$/i,
+  },
+  {
+    family: 'network_security',
+    pattern: /^(?:network security|firewalls?|ids|ips|sase|sse|zero trust|waf|ddos|siem|soc|enterprise security architecture)$/i,
+  },
+  {
+    family: 'telecom_wan',
+    pattern: /^(?:mpls|sd[- ]?wan|dia|vpn|lan|wan|bgp|ospf|leased lines?|ill|sip|voip)$/i,
+  },
+  {
+    family: 'compliance',
+    pattern: /^(?:pci[- ]?dss|tokeni[zs]ation|hsm|rbi|npci|kyc|aml|iso\s*27001|soc\s*2|gdpr|hipaa|dpdp|sebi|irdai)$/i,
+  },
+  {
+    family: 'fin_arch',
+    pattern: /^(?:idempotency|saga(?: patterns?)?|outbox(?: patterns?)?|event sourcing|exactly[- ]?once|transactional messaging|consistency models?|cqrs|distributed systems?|event[- ]?driven(?: architecture)?)$/i,
+  },
+  {
+    family: 'payments',
+    pattern: /^(?:upi|bnpl|emi|wallets?|payment gateways?|settlements?|reconciliations?|card payments?|card processing|merchant acquiring|payouts?|imps|neft|rtgs|nach|bbps|fastag|cbdc)$/i,
+  },
+  {
+    family: 'genai',
+    pattern: /^(?:genai|gen ai|generative ai|llms?|large language models?|rag|retrieval augmented generation|agentic(?: solutions?)?|langchain|langgraph|llamaindex|prompt engineering)$/i,
+  },
+  {
+    family: 'graph_db',
+    pattern: /^(?:graph databases?|graphdb|knowledge graphs?|neo4j|cypher|neptune|sparql|rdf|ontolog(?:y|ies)|tigergraph|arangodb)$/i,
+  },
+];
+
+function detectConceptFamily(term: string): string | null {
+  const cleaned = term.replace(/\*/g, '').trim();
+  for (const entry of CONCEPT_FAMILY_PATTERNS) {
+    if (entry.pattern.test(cleaned)) return entry.family;
+  }
+  return null;
+}
+
+/**
+ * Deterministically splits mixed concept families inside a single inner array
+ * (e.g., Cloud + Firewall/Network Security, or Compliance + Distributed Systems)
+ * so OR is strictly reserved for same-family terms and AND separates distinct families.
+ */
+function enforceOrthogonalConceptGroups(groups: string[][], maxTotalGroups = 3): string[][] {
+  const out: string[][] = [];
+
+  for (const group of groups) {
+    if (group.length <= 1) {
+      if (group.length === 1) out.push(group);
+      continue;
+    }
+
+    const byFamily = new Map<string, string[]>();
+    const unclassified: string[] = [];
+
+    for (const term of group) {
+      const fam = detectConceptFamily(term);
+      if (fam) {
+        const list = byFamily.get(fam) ?? [];
+        list.push(term);
+        byFamily.set(fam, list);
+      } else {
+        unclassified.push(term);
+      }
+    }
+
+    if (byFamily.size >= 2) {
+      const sortedFamilies = Array.from(byFamily.entries()).sort(
+        (a, b) => b[1].length - a[1].length
+      );
+      for (const [, terms] of sortedFamilies) {
+        if (out.length < maxTotalGroups) {
+          out.push(terms);
+        } else {
+          out[out.length - 1] = [...out[out.length - 1], ...terms];
+        }
+      }
+      if (unclassified.length > 0 && out.length > 0) {
+        // Attach leftover terms cleanly only if we didn't split across unrelated families
+        if (out.length < maxTotalGroups) {
+          out.push(unclassified);
+        } else {
+          out[out.length - 1] = [...out[out.length - 1], ...unclassified];
+        }
+      }
+    } else {
+      out.push(group);
+    }
+  }
+
+  return out.filter((g) => g.length > 0).slice(0, maxTotalGroups);
+}
+
+function sanitizeBlueprint(
+  raw: Record<string, unknown>,
+  sourceJdText?: string
+): {
   roleLabel: string;
   hiringCompany: string;
   boxC: BoxCBlueprint;
@@ -793,9 +1168,15 @@ function sanitizeBlueprint(raw: Record<string, unknown>): {
   const pillarFlat: string[] = [];
   for (const maybePillar of rawPillars) {
     if (!Array.isArray(maybePillar)) continue;
-    const cleaned = filterSpecificDomainAnchors(normalizeList(maybePillar, 10));
+    const normalized = filterHrFluffTerms(
+      normalizeAtomicTermsList(normalizeList(maybePillar, 12))
+    );
+    const cleaned = filterToJdGroundedTerms(
+      filterSpecificDomainAnchors(normalized),
+      sourceJdText
+    );
     const expanded = filterStopTokens(
-      expandSkillKeywordsAndVariants(cleaned, 12, requiredSeen)
+      expandSkillKeywordsAndVariants(cleaned, 14, requiredSeen)
     );
     if (expanded.length > 0) {
       pillarGroups.push(expanded);
@@ -803,46 +1184,116 @@ function sanitizeBlueprint(raw: Record<string, unknown>): {
     }
   }
 
+  // Enforce pure concept-family separation even if fallback model merges Compliance + Architecture or Cloud + Security
+  const purePillarGroups = enforceOrthogonalConceptGroups(pillarGroups, 3);
+  const purePillarFlat = purePillarGroups.flat();
+  addSeenWithStem(requiredSeen, purePillarFlat);
+
   let coreDomainAnchor: string[];
   let clusterAString: string;
-  if (pillarGroups.length >= 2) {
-    coreDomainAnchor = pillarFlat;
-    clusterAString = pillarGroups
+  if (purePillarGroups.length >= 2) {
+    coreDomainAnchor = purePillarFlat;
+    clusterAString = purePillarGroups
       .slice(0, 3)
       .map((group) => buildBooleanOrGroup(group))
       .filter(Boolean)
       .join(' AND ');
   } else {
-    const rawAnchors = normalizeList(rawPrimaryObj.coreDomainAnchor, 10);
+    const rawAnchors = filterToJdGroundedTerms(
+      filterHrFluffTerms(
+        normalizeAtomicTermsList(normalizeList(rawPrimaryObj.coreDomainAnchor, 10))
+      ),
+      sourceJdText
+    );
     const filteredAnchors = filterSpecificDomainAnchors(rawAnchors);
     const expandedAnchors = filterStopTokens(
       expandSkillKeywordsAndVariants(filteredAnchors, 14, requiredSeen)
     );
-    coreDomainAnchor = pillarFlat.length > 0 ? pillarFlat : expandedAnchors;
+    coreDomainAnchor = purePillarFlat.length > 0 ? purePillarFlat : expandedAnchors;
+    addSeenWithStem(requiredSeen, coreDomainAnchor);
     clusterAString = buildBooleanOrGroup(coreDomainAnchor);
   }
 
-  // Primary Skills (tight core required stack — hard-capped to prevent 20+ term kitchen-sink OR dumps)
-  const rawToolsInput = Array.isArray(raw.primarySkills)
-    ? raw.primarySkills
-    : rawPrimaryObj.handsOnTools;
-  const rawTools = normalizeList(rawToolsInput, 10);
-  const handsOnTools = filterStopTokens(
-    expandSkillKeywordsAndVariants(rawTools, 14, requiredSeen)
-  );
+  // Primary Skills (grouped by concept family: OR within a family, AND between distinct families!)
+  const rawPrimaryGroups = Array.isArray(raw.primarySkillGroups)
+    ? raw.primarySkillGroups
+    : [];
+  const primaryGroupsCleaned: string[][] = [];
+  for (const maybeGroup of rawPrimaryGroups) {
+    if (!Array.isArray(maybeGroup)) continue;
+    const normalized = filterHrFluffTerms(
+      normalizeAtomicTermsList(normalizeList(maybeGroup, 10))
+    );
+    const cleaned = filterOutSeenByStem(
+      filterToJdGroundedTerms(normalized, sourceJdText),
+      requiredSeen
+    );
+    const expanded = filterStopTokens(
+      expandSkillKeywordsAndVariants(cleaned, 12, requiredSeen)
+    );
+    if (expanded.length > 0) {
+      primaryGroupsCleaned.push(expanded);
+    }
+    if (primaryGroupsCleaned.length >= 3) break;
+  }
 
-  // Additional Tools / Resources (supporting & workplace tools — own dedupe set so they aren't eaten by requiredSeen)
+  // Enforce OR=same / AND=different deterministically inside Primary Skills too!
+  const purePrimaryGroups = enforceOrthogonalConceptGroups(primaryGroupsCleaned, 3);
+  let handsOnTools: string[];
+  let clusterCString: string;
+  if (purePrimaryGroups.length >= 2) {
+    handsOnTools = purePrimaryGroups.flat();
+    addSeenWithStem(requiredSeen, handsOnTools);
+    clusterCString = purePrimaryGroups
+      .map((group) => buildBooleanOrGroup(group))
+      .filter(Boolean)
+      .join(' AND ');
+  } else if (purePrimaryGroups.length === 1) {
+    handsOnTools = purePrimaryGroups[0];
+    addSeenWithStem(requiredSeen, handsOnTools);
+    clusterCString = buildBooleanOrGroup(handsOnTools);
+  } else {
+    const rawToolsInput = Array.isArray(raw.primarySkills)
+      ? raw.primarySkills
+      : rawPrimaryObj.handsOnTools;
+    const rawTools = filterOutSeenByStem(
+      filterToJdGroundedTerms(
+        filterHrFluffTerms(normalizeAtomicTermsList(normalizeList(rawToolsInput, 10))),
+        sourceJdText
+      ),
+      requiredSeen
+    );
+    handsOnTools = filterStopTokens(
+      expandSkillKeywordsAndVariants(rawTools, 14, requiredSeen)
+    );
+    addSeenWithStem(requiredSeen, handsOnTools);
+    clusterCString = buildBooleanOrGroup(handsOnTools);
+  }
+
+  // Additional Tools / Resources (supporting & workplace tools — grounded strictly in JD + stem-deduped!)
   const rawSupportingInput = Array.isArray(raw.supportingTools)
     ? raw.supportingTools
     : rawPrimaryObj.architectureFoundations;
-  const rawArch = normalizeList(rawSupportingInput, 16);
+  const rawArch = filterOutSeenByStem(
+    filterToJdGroundedTerms(
+      filterHrFluffTerms(normalizeAtomicTermsList(normalizeList(rawSupportingInput, 16))),
+      sourceJdText
+    ),
+    requiredSeen
+  );
   const supportingSeen = new Set<string>(requiredSeen);
   const architectureFoundations = filterStopTokens(
     expandSkillKeywordsAndVariants(rawArch, 20, supportingSeen)
   );
 
-  // Secondary Skills (Must-Have Always Wins: excludes terms already in MUST HAVE & Primary Skills only!)
-  const rawSecondary = normalizeList(raw.secondarySkills, 16);
+  // Secondary Skills (Must-Have Always Wins + strictly grounded + stem-deduped!)
+  const rawSecondary = filterOutSeenByStem(
+    filterToJdGroundedTerms(
+      filterHrFluffTerms(normalizeAtomicTermsList(normalizeList(raw.secondarySkills, 18))),
+      sourceJdText
+    ),
+    requiredSeen
+  );
   const secondarySeen = new Set<string>(requiredSeen);
   const secondarySkills = filterStopTokens(
     expandSkillKeywordsAndVariants(rawSecondary, 20, secondarySeen)
@@ -909,7 +1360,7 @@ function sanitizeBlueprint(raw: Record<string, unknown>): {
     primarySkills: {
       clusterA: clusterAString,
       clusterB: buildBooleanOrGroup(architectureFoundations),
-      clusterC: buildBooleanOrGroup(handsOnTools),
+      clusterC: clusterCString,
     },
     secondarySkill: buildSecondarySkillBoolean(secondarySkills),
     notExclusions: '',
@@ -1541,8 +1992,8 @@ export async function extractBooleanParamsFromJd(jdText: string): Promise<
 
   const attempts = [
     { model: PRIMARY_MODEL, timeoutMs: 28_000, thinkingLevel: ThinkingLevel.HIGH },
-    { model: FALLBACK_MODEL, timeoutMs: 28_000, thinkingLevel: ThinkingLevel.LOW },
-    { model: FALLBACK_MODEL, timeoutMs: 28_000, thinkingLevel: ThinkingLevel.LOW },
+    { model: FALLBACK_MODEL, timeoutMs: 32_000, thinkingLevel: ThinkingLevel.HIGH },
+    { model: FALLBACK_MODEL, timeoutMs: 28_000, thinkingLevel: ThinkingLevel.MEDIUM },
   ];
 
   let lastError: unknown = null;
@@ -1581,7 +2032,7 @@ export async function extractBooleanParamsFromJd(jdText: string): Promise<
       }
 
       const parsed = JSON.parse(rawText) as Record<string, unknown>;
-      const completed = sanitizeBlueprint(parsed);
+      const completed = sanitizeBlueprint(parsed, cleanedJd);
 
       return {
         ok: true,

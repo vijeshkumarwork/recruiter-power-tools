@@ -76,6 +76,15 @@ const SKILL_AND_DOMAIN_RULES: PortalTransformRule[] = [
   { match: ['dependency', 'dependencies', 'dependenc*'], naukri: ['dependenc*'], linkedin: ['Dependency', 'Dependencies'] },
   { match: ['firewall', 'firewalls', 'firewall*'], naukri: ['Firewall*'], linkedin: ['Firewall', 'Firewalls'] },
   { match: ['lan/wan', 'lan / wan'], naukri: ['LAN', 'WAN'], linkedin: ['LAN', 'WAN'] },
+  { match: ['tokenization', 'tokenisation'], naukri: ['Tokenization', 'Tokenisation'], linkedin: ['Tokenization', 'Tokenisation'] },
+  { match: ['authorization', 'authorisation'], naukri: ['Authorization', 'Authorisation'], linkedin: ['Authorization', 'Authorisation'] },
+  { match: ['optimization', 'optimisation'], naukri: ['Optimization', 'Optimisation'], linkedin: ['Optimization', 'Optimisation'] },
+  { match: ['pci-dss', 'pci dss', 'pcidss'], naukri: ['PCI-DSS', 'PCI DSS'], linkedin: ['PCI-DSS', 'PCI DSS'] },
+  { match: ['pre-sales', 'presales', 'pre sales'], naukri: ['Pre-Sales', 'Presales'], linkedin: ['Pre-Sales', 'Presales'] },
+  { match: ['wallet', 'wallets', 'wallet*'], naukri: ['Wallet*'], linkedin: ['Wallet', 'Wallets'] },
+  { match: ['settlement', 'settlements', 'settlement*'], naukri: ['Settlement*'], linkedin: ['Settlement', 'Settlements'] },
+  { match: ['bureau', 'bureaus', 'bureau*'], naukri: ['Bureau*'], linkedin: ['Bureau', 'Bureaus'] },
+  { match: ['co-lending', 'colending'], naukri: ['Co-lending', 'Colending'], linkedin: ['Co-lending', 'Colending'] },
 ];
 
 const RULE_LOOKUP = new Map<string, PortalTransformRule>();
