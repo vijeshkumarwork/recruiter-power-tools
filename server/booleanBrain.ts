@@ -158,28 +158,36 @@ const ADDONS_SCHEMA = {
   required: ['domainIndustry', 'targetCompaniesPrimary', 'targetCompaniesSecondary'],
 };
 
-const DIRECT_BOOLEAN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter and Sourcing Architect.
-Read the FULL Job Description (JD) once and return practical, resume-accurate sourcing JSON for recruiters hiring in India (unless the JD specifies another region). Never repeat HR fluff or invent skills that are not in the JD.
+const DIRECT_BOOLEAN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter and Sourcing Architect specializing in Indian resume databases (Naukri Resdex, LinkedIn).
+Read the FULL Job Description (JD) once and return practical, resume-accurate sourcing JSON for recruiters hiring in India (unless the JD specifies another region). Think in REVERSE: do not echo how HR writes a JD—write the exact words real candidates put on their resumes.
 
 Return valid JSON matching the schema with these exact definitions:
-1. titles: 5-8 realistic job titles candidates actually write on their resumes, including close market equivalents.
-2. mustHavePillars (2. MUST HAVE — The Gatekeeper): STRICT rejection filter — ONLY core technical role identifiers, technical tools, or specialized technical terms where a hiring manager will reject a resume immediately if missing. Never put soft skills, workplace tools, or nice-to-have items here. Use 1 inner array for single-specialty roles, or 2 orthogonal inner arrays joined with AND when both specialties are mandatory (e.g., Graph Databases + GenAI/LLMs, or React + Node.js).
-3. primarySkills (3. Primary Skills — Core Required Stack): Hands-on technical skills, languages, frameworks, libraries, databases, and engineering capabilities required to perform the job daily. Distinct from MUST HAVE (gatekeeper): Primary covers the full required technical skillset around the gatekeeper.
-4. secondarySkills (4. Secondary Skills — Good-to-Have / Preferred Only): 0-10 genuine bonus, preferred, or "good to have" skills mentioned in the JD. Return [] if none are listed. Never place a required skill or invented skill here. Keep tools and methodologies (Agile, Scrum, TDD) distinct so they group as (Tools) AND (Methodologies).
-5. supportingTools (5. Additional Tools / Resources — Supporting & Workplace Tools): Tools used as part of day-to-day business collaboration, tracking, or workflow—not the core technical gatekeeper (for example, MS Teams, Outlook, Jira, Confluence, Slack, SharePoint, Excel, ServiceNow, Git, Azure DevOps boards, or similar supporting platforms mentioned in the JD). Return [] if the JD mentions no supporting/workplace tools.
-6. jdContext (6. JD Context — Top 3 Points): EXACTLY 3 crisp plain-English points (max 18 words each) explaining why this team is hiring, the real technical/business problem to solve, and what the interview panel will evaluate.
-7. recruiterNotes (7. Recruiter Notes — Top 3 Points): EXACTLY 3 sharp plain-English resume checks (max 18 words each) that go BELOW the surface. DO NOT write generic experience-year, location, work-mode, or education reminders here. Focus on specific certifications, deep proof of real production ownership (vs. keyword-listing), niche domain/regulatory exposure, architecture depth, or subtle disqualifiers a recruiter must verify before sharing the profile.
+1. titles: 5-8 realistic job titles and Indian market equivalents candidates actually write on their resumes.
+2. mustHavePillars (2. MUST HAVE — The Gatekeeper): STRICT rejection filter — ONLY non-negotiable core role identifiers, specialized tools, technical terms, or domain execution proof where a hiring manager will reject a resume immediately if missing. Never put soft skills, workplace tools, or nice-to-have items here. Use 1 inner array for single-specialty roles, or 2-3 orthogonal inner arrays joined with AND when multiple core specialties are mandatory (e.g., dual-stack: [Graph Databases] AND [GenAI/LLMs]; multi-domain Solution Architect / Pre-Sales: [Solution Architecture / Technical Pre-Sales / RFP / RFI] AND [Core networking/domain stack like MPLS / SD-WAN / DIA / VPN]).
+3. primarySkills (3. Primary Skills — Core Required Stack): 4-10 tight, focused hands-on skills from ONE coherent supporting stack (do NOT repeat terms already in MUST HAVE, and NEVER mix two unrelated families like Telecom WAN + Cloud Hyperscalers in the same flat OR—put the mandatory domain family in MUST HAVE pillar 2 instead). NEVER emit a 15-20 item product catalog dump.
+4. secondarySkills (4. Secondary Skills — Good-to-Have / Preferred Only): 0-10 genuine bonus, preferred, verticals, regions, adjacent catalog items, or "good to have" skills mentioned in the JD. Return [] if none are listed. Never place a core required skill or invented skill here. Keep tools and methodologies (Agile, Scrum, TDD) distinct so they group as (Tools) AND (Methodologies).
+5. supportingTools (5. Additional Tools / Resources — Supporting & Workplace Tools): Day-to-day ecosystem, collaboration, CRM, analytics, attribution, tracking, or workflow tools—not the core gatekeeper (e.g., MS Teams, Outlook, Jira, Confluence, Slack, SharePoint, Excel, ServiceNow, Git, Azure DevOps boards, or supporting platforms mentioned in the JD). Return [] if the JD mentions no supporting/workplace tools.
+6. jdContext (6. JD Context — Top 3 Points): EXACTLY 3 crisp plain-English points (max 20 words each):
+   - Point 1: Core business or technical problem this hire must solve.
+   - Point 2: Key execution, revenue, or scale bar evaluated in interviews.
+   - Point 3: Critical domain, market, or stakeholder priority.
+7. recruiterNotes (7. Recruiter Notes — Top 3 15-Second CV Checks): EXACTLY 3 sharp plain-English checks (max 20 words each) that go BELOW the surface. DO NOT write generic experience-year, location, work-mode, or education reminders here.
+   - Check 1: Exact human metric, tool, certification, or ownership proof to spot in the first 15 seconds on the resume.
+   - Check 2: How to verify real hands-on ownership vs. passive/wrong-side experience (e.g., seller vs. buyer, builder vs. coordinator, agency vs. in-house).
+   - Check 3: Specific domain, client, scale, or subtle disqualifier signal that separates top 10% CVs from keyword-stuffers.
 
 STRICT RULES:
-- Must-Have Always Wins: If a skill appears in both "Preferred / Good to Have" and "Required / Responsibilities / Scope", keep it out of secondarySkills and place it in MUST HAVE or Primary Skills.
-- Strict JD Grounding: ONLY include skills, tools, and terms explicitly mentioned in the JD (plus their direct spelling/plural variants). Never invent missing tools (e.g., do not add GraphQL, TypeScript, or CI/CD unless stated in the JD). Return [] when a section genuinely has nothing in the JD.
+- Anti-Kitchen-Sink Cap (CRITICAL): NEVER dump a whole product catalog, long "including / such as / across" list, or 4 unrelated skill families into primarySkills as one flat OR. Pick only the 4-10 highest-signal core terms for primarySkills and push broad, adjacent, or peripheral items (e.g., IoT, Microservices, extra hyperscalers) into secondarySkills.
+- No Noise-Hijack Terms in Flat OR: NEVER mix ultra-broad app/cloud terms (AWS, Azure, GCP, Microservices, IoT) with niche domain terms (MPLS, SD-WAN, DIA, SASE, Neo4j) in the same flat OR—any single broad match floods results with unrelated software developers.
+- Human Resume Shorthand (Reverse Psychology): NEVER extract HR prose or JD fluff (e.g., never output "stakeholder management", "growth strategies", "export business", "Talk to Data", "end-to-end ownership", "strong communication", "fast-paced environment"). Translate vague JD requirements into direct resume acronyms, boast words, metrics, or technical nouns real candidates write (e.g., "Talk to Data" -> "Text-to-SQL", "NL2SQL"; revenue/quota mandates -> "ARR", "quota", "ACV", "ROAS", "CAC", "US/APAC clients") and DROP the original HR slogan.
+- Must-Have Always Wins: If a skill, title, or tool appears in both "Preferred / Good to Have" and "Required / Responsibilities / Scope", keep it out of secondarySkills and place it in MUST HAVE or Primary Skills.
+- Grounded Without Hallucinating Tools: Only include tools, languages, frameworks, and platforms explicitly mentioned in the JD (or their direct spelling/plural variants). Never invent unrelated stacks (e.g., do not add GraphQL, TypeScript, Salesforce, or CI/CD unless stated in the JD). Return [] when a section genuinely has nothing in the JD.
 - No Generic Umbrellas in MUST HAVE: Never place broad terms like "AI", "Artificial Intelligence", "ML", "Machine Learning", "Software Development", "Information Technology", or "Engineering" alone in MUST HAVE.
 - Separate Soft Filters from Boolean: Never put years of experience, notice period, CTC, hybrid/onsite, city names, or degree requirements into Title or any Skill Boolean block.
-- Translate HR Slogans into Resume Terms: Turn marketing phrases into searchable technical nouns (e.g., "Talk to Data" -> "Text-to-SQL", "NL2SQL") and drop fluff ("End-to-end ownership", "Strong stakeholder skills", "Fast-paced environment").
-- Stop-Token Guard: Never output bare generic words alone ("API", "Data", "Cloud", "System", "Model", "Platform", "Database", "Engineer", "Developer"). Keep meaningful phrases intact ("REST API", "Graph Database").
-- Singular & Plural Coverage: For countable technical nouns/phrases in the JD (e.g., Graph Database / Graph Databases, Knowledge Graph / Knowledge Graphs, LLM / LLMs, Pipeline / Pipelines, Agent / Agents), include both singular and plural forms without * wildcards—Naukri mode automatically formats plurals with * (e.g., LLM*, "Graph Database*", "Knowledge Graph*") and LinkedIn mode writes exact forms with no *.
+- Stop-Token Guard: Never output bare generic words alone ("API", "Data", "Cloud", "System", "Model", "Platform", "Database", "Engineer", "Developer"). Keep meaningful phrases intact ("REST API", "Graph Database"). Split fragile slash pairs (use "LAN" and "WAN", "VPC" and "VNET", "IDS" and "IPS", "RFP" and "RFI" — never slash pairs alone).
+- Singular & Plural Coverage: For countable nouns/phrases in the JD (e.g., Graph Database / Graph Databases, Knowledge Graph / Knowledge Graphs, LLM / LLMs, Pipeline / Pipelines, Agent / Agents, Firewall / Firewalls), include both singular and plural forms without * wildcards—Naukri mode automatically formats plurals with * (e.g., LLM*, "Graph Database*", "Knowledge Graph*") and LinkedIn mode writes exact forms with no *.
 - Hiring Company Rule: Return "" if not explicitly named—never write "Confidential" or "Client".
-- Emit clean canonical variants without Boolean operators (AND/OR/NOT), quotes, parentheses, or * wildcards: React / React.js / ReactJS, Node.js / NodeJS, Next.js / NextJS, Vue.js / VueJS, PostgreSQL / Postgres, MongoDB / Mongo, Kubernetes / K8s, GraphQL / GQL, Spring Boot / SpringBoot, CI/CD / CICD, LLM / LLMs, Graph Database / Graph Databases / GraphDB, Knowledge Graph / Knowledge Graphs, Vector Database / Vector Databases / VectorDB, GraphRAG / Graph RAG, Text-to-SQL / NL2SQL.`;
+- Clean Base Tokens Only: Never put Boolean operators (AND/OR/NOT), quotes, parentheses, or * wildcards inside any JSON array token. Include common spelling variants cleanly where relevant: React / React.js / ReactJS, Node.js / NodeJS, Next.js / NextJS, Vue.js / VueJS, PostgreSQL / Postgres, MongoDB / Mongo, Kubernetes / K8s, GraphQL / GQL, Spring Boot / SpringBoot, CI/CD / CICD, LLM / LLMs, Graph Database / Graph Databases / GraphDB, Knowledge Graph / Knowledge Graphs, Vector Database / Vector Databases / VectorDB, GraphRAG / Graph RAG, Text-to-SQL / NL2SQL.`;
 
 const DIRECT_BOOLEAN_SCHEMA = {
   type: Type.OBJECT,
@@ -201,27 +209,27 @@ const DIRECT_BOOLEAN_SCHEMA = {
     primarySkills: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Core required hands-on skills, languages, frameworks, databases, and libraries from the JD',
+      description: '4-10 tight, core hands-on skills, platforms, frameworks, or resume metrics from the JD (never a 15-20 item catalog dump or mixed broad/niche OR wall)',
     },
     secondarySkills: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Genuine good-to-have / preferred bonus skills mentioned in the JD (empty array only if none listed)',
+      description: 'Genuine good-to-have / preferred skills, verticals, or regions mentioned in the JD (empty array only if none listed)',
     },
     supportingTools: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Day-to-day supporting and workplace tools mentioned in the JD (e.g., MS Teams, Outlook, Jira, Confluence, Git, Excel, ServiceNow)',
+      description: 'Day-to-day supporting, workplace, CRM, analytics, or attribution tools mentioned in the JD (e.g., MS Teams, Outlook, Jira, Confluence, Git, Excel)',
     },
     jdContext: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Exactly 3 crisp points (max 18 words each) on what the interview panel is looking for',
+      description: 'Exactly 3 crisp points (max 20 words each): (1) core problem to solve, (2) execution/revenue/scale interview bar, (3) domain/market priority',
     },
     recruiterNotes: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Exactly 3 deep resume checks (certifications, ownership proof, disqualifiers — NO generic experience/education/location)',
+      description: 'Exactly 3 15-second CV checks (max 20 words each): (1) metric/tool/cert/ownership proof, (2) hands-on vs. wrong-side/passive check, (3) top-10% vs. keyword-stuffer signal — NO generic experience/education/location',
     },
   },
   required: [
@@ -239,13 +247,14 @@ const DIRECT_BOOLEAN_SCHEMA = {
   ],
 };
 
-const BREAKDOWN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter.
-The Job Description is pre-split into numbered blocks ([1], [2], ...). Read ALL blocks together to resolve Must-Have vs Preferred conflicts.
+const BREAKDOWN_SYSTEM_PROMPT = `You are a Principal Technical Recruiter specializing in Indian resume databases (Naukri Resdex, LinkedIn).
+The Job Description is pre-split into numbered blocks ([1], [2], ...). Read ALL blocks together to resolve Must-Have vs Preferred conflicts ("Must-Have Always Wins").
+Translate HR prose into real human resume shorthand (acronyms, tools, platforms, metrics, boast words) — never output generic fluff like "stakeholder management" or "growth strategies".
 Return valid JSON containing an array "rows" with EXACTLY one entry per block [1..N] in order:
 - blockNumber: 1-based block number
 - context: Concise technical or hiring expectation for this block (max 18 words, no HR buzzwords)
-- primarySkills: Required skills, titles, tools, or acronyms mentioned in this block
-- secondarySkills: Preferred or nice-to-have skills/tools in this block (UNLESS required elsewhere in the JD — Must-Have Always Wins).
+- primarySkills: Required resume-searchable skills, titles, tools, metrics, or acronyms from this block
+- secondarySkills: Preferred or nice-to-have skills/tools/verticals in this block (UNLESS required elsewhere in the JD — Must-Have Always Wins).
 Never put Boolean operators (AND, OR, NOT), quotes, parentheses, or * wildcards inside any skill token.`;
 
 const BREAKDOWN_SCHEMA = {
@@ -561,6 +570,18 @@ function splitCompoundSkillTerm(term: string): string[] {
   if (/^tdd\s*[/&,]\s*bdd$/i.test(lower)) {
     return ['TDD', 'BDD'];
   }
+  if (/^lan\s*\/\s*wan$/i.test(lower)) {
+    return ['LAN', 'WAN'];
+  }
+  if (/^vpc\s*\/\s*vnet$/i.test(lower)) {
+    return ['VPC', 'VNET'];
+  }
+  if (/^ids\s*\/\s*ips$/i.test(lower)) {
+    return ['IDS', 'IPS'];
+  }
+  if (/^rfp\s*\/\s*rfi$/i.test(lower)) {
+    return ['RFP', 'RFI'];
+  }
   return [term];
 }
 
@@ -801,13 +822,13 @@ function sanitizeBlueprint(raw: Record<string, unknown>): {
     clusterAString = buildBooleanOrGroup(coreDomainAnchor);
   }
 
-  // Primary Skills (core required stack — accepts flat array from direct schema OR nested handsOnTools from stream schema)
+  // Primary Skills (tight core required stack — hard-capped to prevent 20+ term kitchen-sink OR dumps)
   const rawToolsInput = Array.isArray(raw.primarySkills)
     ? raw.primarySkills
     : rawPrimaryObj.handsOnTools;
-  const rawTools = normalizeList(rawToolsInput, 20);
+  const rawTools = normalizeList(rawToolsInput, 10);
   const handsOnTools = filterStopTokens(
-    expandSkillKeywordsAndVariants(rawTools, 28, requiredSeen)
+    expandSkillKeywordsAndVariants(rawTools, 14, requiredSeen)
   );
 
   // Additional Tools / Resources (supporting & workplace tools — own dedupe set so they aren't eaten by requiredSeen)

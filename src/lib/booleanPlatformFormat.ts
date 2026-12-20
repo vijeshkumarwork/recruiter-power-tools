@@ -74,6 +74,8 @@ const SKILL_AND_DOMAIN_RULES: PortalTransformRule[] = [
   { match: ['policy', 'policies', 'polic*'], naukri: ['polic*'], linkedin: ['Policy', 'Policies'] },
   { match: ['entity', 'entities', 'entit*'], naukri: ['entit*'], linkedin: ['Entity', 'Entities'] },
   { match: ['dependency', 'dependencies', 'dependenc*'], naukri: ['dependenc*'], linkedin: ['Dependency', 'Dependencies'] },
+  { match: ['firewall', 'firewalls', 'firewall*'], naukri: ['Firewall*'], linkedin: ['Firewall', 'Firewalls'] },
+  { match: ['lan/wan', 'lan / wan'], naukri: ['LAN', 'WAN'], linkedin: ['LAN', 'WAN'] },
 ];
 
 const RULE_LOOKUP = new Map<string, PortalTransformRule>();
