@@ -110,6 +110,27 @@ export function TalentFlowModule(_props: ModuleViewProps) {
   const [config, setConfig] = useState<PipelineConfig>(initial);
   const [selectedId, setSelectedId] = useState<StepId | null>(null);
   const [presentMode, setPresentMode] = useState(false);
+  const canvasHostRef = useRef<HTMLDivElement>(null);
+  const [canvasScale, setCanvasScale] = useState(1);
+
+  useEffect(() => {
+    const el = canvasHostRef.current;
+    if (!el) return;
+    const updateScale = () => {
+      const available = el.clientWidth;
+      if (available <= 0) return;
+      const next = available >= CANVAS_W ? 1 : Math.max(0.55, available / CANVAS_W);
+      setCanvasScale(next);
+    };
+    updateScale();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', updateScale);
+      return () => window.removeEventListener('resize', updateScale);
+    }
+    const ro = new ResizeObserver(updateScale);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Live simulator
   const [simOpen, setSimOpen] = useState(false);
@@ -878,7 +899,7 @@ export function TalentFlowModule(_props: ModuleViewProps) {
               value={config.title}
               onClick={(e) => e.stopPropagation()}
               onChange={(e) => setConfig((prev) => ({ ...prev, title: e.target.value }))}
-              className="w-72 max-w-[60vw] rounded-lg bg-transparent px-1.5 py-0.5 font-display text-xl font-semibold tracking-tight text-[#1e2d3b] outline-none transition-colors hover:bg-slate-100 focus:bg-slate-100 sm:w-96 sm:text-2xl"
+              className="w-60 min-w-0 flex-1 max-w-[380px] rounded-lg bg-transparent px-1.5 py-0.5 font-display text-xl font-semibold tracking-tight text-[#1e2d3b] outline-none transition-colors hover:bg-slate-100 focus:bg-slate-100 sm:text-2xl"
             />
           )}
 
@@ -1041,11 +1062,24 @@ export function TalentFlowModule(_props: ModuleViewProps) {
       )}
 
       {/* Main Flowchart Canvas */}
-      <main className="dot-grid flex flex-1 flex-col items-center justify-start overflow-x-auto px-4 py-8">
-        <div
-          style={{ width: CANVAS_W, height: CANVAS_H }}
-          className="relative shrink-0"
-        >
+      <main className="dot-grid flex w-full flex-1 flex-col items-stretch justify-start overflow-x-auto px-4 py-6">
+        <div ref={canvasHostRef} className="w-full overflow-x-auto">
+          <div
+            style={{
+              width: Math.round(CANVAS_W * canvasScale),
+              height: Math.round(CANVAS_H * canvasScale),
+            }}
+            className="relative mx-auto shrink-0"
+          >
+            <div
+              style={{
+                width: CANVAS_W,
+                height: CANVAS_H,
+                transform: canvasScale < 1 ? `scale(${canvasScale})` : undefined,
+                transformOrigin: 'top left',
+              }}
+              className="relative"
+            >
           {/* Subtle Hero Backdrop highlighting AI Brain + Checkpoint Gatekeeper */}
           <div
             style={{ left: 548, top: 28, width: 326, height: 148 }}
@@ -1596,10 +1630,12 @@ export function TalentFlowModule(_props: ModuleViewProps) {
               Instant email only
             </span>
           </div>
+            </div>
+          </div>
         </div>
 
         {/* Compact Storage + JD Library + AI Brain + Tracker + Automation Buttons directly below the flowchart */}
-        <div className="mt-3 flex w-full max-w-[1378px] flex-wrap items-center justify-start gap-2.5">
+        <div className="mx-auto mt-3 flex w-full max-w-[1378px] flex-wrap items-center justify-start gap-2.5">
           <InternalStoragePanel
             storageEnabled={s.storageEnabled}
             storageFolder={s.storageFolder}

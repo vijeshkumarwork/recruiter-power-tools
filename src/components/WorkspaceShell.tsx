@@ -73,7 +73,9 @@ export function WorkspaceShell({
     activeView === 'admin-access'
       ? 'User Access'
       : activeView !== 'home'
-        ? activeModule.title
+        ? activeModule.section
+          ? `${activeModule.section} / ${activeModule.title}`
+          : activeModule.title
         : null;
   const safeWhatsAppUrl = safeWhatsAppGroupUrl(portalSettings.whatsappGroupUrl);
 
@@ -105,16 +107,23 @@ export function WorkspaceShell({
   const renderNavList = (interactive: boolean) => (
     <nav aria-label="Workspace features" className="flex-1 overflow-y-auto px-2.5 pt-1 pb-4">
       <ul className="space-y-1">
-        {MODULES_REGISTRY.map((mod) => {
+        {MODULES_REGISTRY.map((mod, idx) => {
           const isActive = mod.id === activeView;
+          const prevSection = idx > 0 ? MODULES_REGISTRY[idx - 1].section : undefined;
+          const showSectionHeader = Boolean(mod.section && mod.section !== prevSection);
           return (
-            <li key={mod.id}>
+            <li key={mod.id} className={showSectionHeader ? 'mt-4 pt-3 border-t border-slate-200/75' : ''}>
+              {showSectionHeader && (
+                <div className="px-3.5 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+                  {mod.section}
+                </div>
+              )}
               <button
                 type="button"
                 tabIndex={interactive ? 0 : -1}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => handleSelectView(mod.id)}
-                className={`w-full rounded-full px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40 ${
+                className={`w-full ${mod.subtitle ? 'rounded-2xl py-2.5' : 'rounded-full py-2.5'} px-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2859c5]/40 ${
                   isActive
                     ? 'bg-[#dce8fc] text-[#1a47a8] font-semibold'
                     : 'text-slate-700 hover:bg-[#e4ecf8] font-medium'
@@ -123,8 +132,19 @@ export function WorkspaceShell({
                 <span className="shrink-0">
                   <ModuleIcon id={mod.id} className="w-[18px] h-[18px]" />
                 </span>
-                <span className="text-[13.5px] leading-snug truncate flex-1">
-                  {mod.title}
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13.5px] leading-snug truncate">
+                    {mod.title}
+                  </span>
+                  {mod.subtitle && (
+                    <span
+                      className={`block text-[10.5px] leading-tight mt-0.5 font-normal ${
+                        isActive ? 'text-[#1a47a8]/80' : 'text-slate-500'
+                      }`}
+                    >
+                      {mod.subtitle}
+                    </span>
+                  )}
                 </span>
               </button>
             </li>

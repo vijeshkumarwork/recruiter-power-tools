@@ -98,7 +98,7 @@ export function StepInspector({
     step.id === 'brain';
 
   return (
-    <aside className="fixed right-4 top-20 z-30 max-h-[calc(100vh-6.5rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_18px_48px_rgba(15,23,42,0.14)]">
+    <aside className="fixed right-4 top-20 z-[35] max-h-[calc(100vh-6.5rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_18px_48px_rgba(15,23,42,0.14)]">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">

@@ -27,8 +27,8 @@ const PHONE_RE = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?){2,4}\d{3,4}\b/g
 const PAN_RE = /\b[A-Z]{5}\d{4}[A-Z]\b/g;
 const AADHAAR_RE = /\b\d{4}[\s-]\d{4}[\s-]\d{4}\b/g;
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
-const DOB_LINE_RE = /^(?:.*\b(?:d\.?o\.?b\.?|date\s+of\s+birth|birth\s*date|passport|aadhaa?r|pan\s*(?:no|number|card)?|ssn|marital\s+status|gender|nationality|religion|father['’]?s?\s+name|mother['’]?s?\s+name)\b.*)$/gim;
-const ADDRESS_LINE_RE = /^(?:.*\b(?:address|residence|street|pin\s*code|pincode|zip\s*code|postal\s*code|flat\s*no|house\s*no|door\s*no|apartment)\b.*)$/gim;
+const DOB_LINE_RE = /^(?:\s*(?:d\.?o\.?b\.?|date\s+of\s+birth|birth\s*date|passport(?:\s*(?:no|number))?|aadhaa?r(?:\s*(?:no|number))?|pan\s*(?:no|number|card)?|ssn|marital\s+status|gender|sex|nationality|religion|caste|father['’]?s?\s+name|mother['’]?s?\s+name)\s*[:\-–—]\s*.*|.*\b(?:d\.?o\.?b\.?|date\s+of\s+birth|birth\s*date|marital\s+status|father['’]?s?\s+name|mother['’]?s?\s+name)\b.*)$/gim;
+const ADDRESS_LINE_RE = /^(?:\s*(?:home|permanent|current|residential|mailing|present|correspondence)?\s*(?:address|residence)\s*[:\-–—]\s*.*|.*\b(?:pin\s*code|pincode|zip\s*code|postal\s*code|flat\s*no\.?|house\s*no\.?|door\s*no\.?)\b.*)$/gim;
 const CONTACT_HEADER_RE = /^(?:\s*(?:name|candidate|applicant|email|e-mail|mail|phone|mobile|mob|tel|contact|cell|whatsapp|linkedin|portfolio|website)\s*[:\-–—]\s*.*)$/gim;
 
 const PROTECTED_SKILL_WORDS = new Set([

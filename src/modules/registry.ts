@@ -91,7 +91,9 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
   {
     id: 'talentflow-ats',
     order: 10,
-    title: 'TalentFlow ATS',
+    title: 'Priority Call',
+    subtitle: '(Resume Fitment Check to Auto Reply)',
+    section: 'Workflow Automation',
     status: 'active',
     accentTone: 'bg-slate-100 text-slate-700',
     component: TalentFlowModule,

@@ -241,8 +241,8 @@ export const FEATURE_ITEMS: FeatureItem[] = [
   },
   {
     key: 'talentflow-ats',
-    title: 'TalentFlow ATS',
-    subtitle: 'Visual resume pipeline, 3-stage AI Brain & tracker',
+    title: 'Priority Call',
+    subtitle: '(Resume Fitment Check to Auto Reply)',
     description:
       'Orchestrate end-to-end resume intake, FIFO queueing, PII-shielded 3-stage AI scoring, Master QA, JD Library, and 2-way Google Sheet tracker sync.',
     bullets: [
@@ -250,7 +250,7 @@ export const FEATURE_ITEMS: FeatureItem[] = [
       'Privacy Vault redacts PII before 3-stage AI Brain scoring & 6-policy Master QA',
       '2-way Google Sheet tracker sync, JD Library, Activity Log & CSV exports',
     ],
-    metricLabel: 'Automated intake-to-shortlist ATS pipeline',
+    metricLabel: 'Automated resume fitment check to auto reply',
   },
 ];
 

@@ -12,7 +12,7 @@ import type {
 import { detectPiiLeaks } from './privacyVault.ts';
 
 const BIAS_TERMS_RE =
-  /\b(male|female|man|woman|boy|girl|gender|age\s*\d+|years?\s+old|married|single|unmarried|pregnant|kids|children|religion|hindu|muslim|christian|sikh|caste|race|ethnicity|skin|photo|attractive|handsome|pretty|young\s+energetic|old\s+guard)\b/i;
+  /\b(male|female|man|woman|boy|girl|gender|age\s*\d+|years?\s+old|married|unmarried|single\s+(?:parent|mother|father|marital|status)|pregnant|kids|children|religion|hindu|muslim|christian|sikh|caste|race(?!\s+conditions?)|ethnicity|skin\s+(?:tone|color|colour)|(?:candidate|profile|passport)\s+photo|attractive|handsome|pretty|young\s+energetic|old\s+guard)\b/i;
 
 const NEGATIVE_COMMENT_RE =
   /\b(mismatch|unqualified|lacks?\s+core|missing\s+critical|not\s+a\s+fit|reject|failed\s+knockout|unrelated\s+background|poor\s+alignment)\b/i;

@@ -747,6 +747,7 @@ export async function indexJdsWithBrain(
     requiredSkills: cleanStr(j.requiredSkills, 300),
     minExperience: Number(j.minExperience) || 0,
     knockoutRule: cleanStr(j.knockoutRule, 200),
+    jobBrief: cleanStr(j.jobBrief, 800),
     priority: j.priority || 'normal',
     excerpt: cleanStr(j.jdText, 1200),
   }));

@@ -12,6 +12,8 @@ export interface ModuleDefinition {
   id: ModuleId;
   order: number;
   title: string;
+  subtitle?: string;
+  section?: string;
   status: 'active' | 'planned';
   accentTone: string;
   component: ComponentType<ModuleViewProps>;
