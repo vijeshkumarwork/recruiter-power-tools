@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Smartphone,
   Wand2,
+  Workflow,
 } from 'lucide-react';
 import type { ModuleId } from './types';
 
@@ -53,5 +54,7 @@ export function ModuleIcon({ id, className = 'w-[18px] h-[18px]' }: { id: Module
       return <Mail className={`${className} stroke-[1.8]`} aria-hidden="true" />;
     case 'storage':
       return <FolderOpen className={`${className} stroke-[1.8]`} aria-hidden="true" />;
+    case 'talentflow-ats':
+      return <Workflow className={`${className} stroke-[1.8]`} aria-hidden="true" />;
   }
 }

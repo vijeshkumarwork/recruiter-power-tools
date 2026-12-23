@@ -55,6 +55,7 @@ import {
   repairAndNormalizeEmail,
   validateEmailLaunchQuality,
 } from './src/lib/emailOutreachCore.ts';
+import { registerTalentFlowRoutes } from './server/talentflowRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,7 +74,28 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
 });
 const jsonSmall = express.json({ limit: '64kb' });
 const jsonLarge = express.json({ limit: '10mb' });
+const jsonTalentFlow = express.json({
+  limit: '15mb',
+  verify: (req, _res, buf) => {
+    if ((req as Request).originalUrl?.startsWith('/api/notify/android/action')) {
+      (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+    }
+  },
+});
 app.use((req: Request, res: Response, next: NextFunction) => {
+  if (
+    req.path.startsWith('/api/brain/') ||
+    req.path.startsWith('/api/resumes/') ||
+    req.path.startsWith('/api/intake/') ||
+    req.path.startsWith('/api/tracker/') ||
+    req.path.startsWith('/api/notify/android/') ||
+    req.path.startsWith('/api/queue/') ||
+    req.path === '/api/assistant/manual' ||
+    req.path === '/api/webhooks/dispatch'
+  ) {
+    jsonTalentFlow(req, res, next);
+    return;
+  }
   if (
     req.path === '/api/cv-match/export' ||
     req.path === '/api/email-outreach/send-one'
@@ -1018,6 +1040,8 @@ app.post('/api/email-outreach/send-one', async (req: Request, res: Response) => 
 
   res.json({ ok: true, messageId: result.messageId });
 });
+
+registerTalentFlowRoutes(app);
 
 async function startServer() {
   if (!isProduction) {

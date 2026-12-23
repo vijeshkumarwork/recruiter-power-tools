@@ -8,7 +8,8 @@ export type FeatureKey =
   | 'whatsapp-outreach'
   | 'mobile-contacts-sync'
   | 'email-outreach'
-  | 'storage';
+  | 'storage'
+  | 'talentflow-ats';
 
 export interface NavItem {
   key: NavKey;
@@ -237,6 +238,19 @@ export const FEATURE_ITEMS: FeatureItem[] = [
       'Upload PDF, DOCX, Excel, CSV, and image files with instant preview',
     ],
     metricLabel: 'Private per-user folder & file vault',
+  },
+  {
+    key: 'talentflow-ats',
+    title: 'TalentFlow ATS',
+    subtitle: 'Visual resume pipeline, 3-stage AI Brain & tracker',
+    description:
+      'Orchestrate end-to-end resume intake, FIFO queueing, PII-shielded 3-stage AI scoring, Master QA, JD Library, and 2-way Google Sheet tracker sync.',
+    bullets: [
+      'Visual pipeline canvas with Master Flow control, Simulator & Queue load balancer',
+      'Privacy Vault redacts PII before 3-stage AI Brain scoring & 6-policy Master QA',
+      '2-way Google Sheet tracker sync, JD Library, Activity Log & CSV exports',
+    ],
+    metricLabel: 'Automated intake-to-shortlist ATS pipeline',
   },
 ];
 

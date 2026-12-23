@@ -5,6 +5,7 @@ import { MobileContactsSyncModule } from './MobileContactsSyncModule';
 import { OfficialEmailOutreachModule } from './OfficialEmailOutreachModule';
 import { SimplifiedJdModule } from './SimplifiedJdModule';
 import { StorageModule } from './StorageModule';
+import { TalentFlowModule } from './TalentFlowModule';
 import type { ModuleDefinition, ModuleId } from './types';
 import { WhatsAppOutreachModule } from './WhatsAppOutreachModule';
 import { XRaySearchModule } from './XRaySearchModule';
@@ -86,6 +87,14 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     status: 'active',
     accentTone: 'bg-amber-50 text-amber-600',
     component: StorageModule,
+  },
+  {
+    id: 'talentflow-ats',
+    order: 10,
+    title: 'TalentFlow ATS',
+    status: 'active',
+    accentTone: 'bg-slate-100 text-slate-700',
+    component: TalentFlowModule,
   },
 ];
 

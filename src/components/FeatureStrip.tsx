@@ -1,4 +1,4 @@
-import { Code2, FileCheck2, FolderOpen, Mail, MessageSquare, Smartphone, Wand2 } from 'lucide-react';
+import { Code2, FileCheck2, FolderOpen, Mail, MessageSquare, Smartphone, Wand2, Workflow } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { FEATURE_ITEMS, type FeatureKey } from '../data/content';
 
@@ -61,6 +61,10 @@ const FEATURE_ICON_META: Record<FeatureKey, { icon: ReactNode; tone: string }> =
   storage: {
     icon: <FolderOpen className="w-[17px] h-[17px] stroke-[1.8]" aria-hidden="true" />,
     tone: 'bg-amber-50 text-amber-600',
+  },
+  'talentflow-ats': {
+    icon: <Workflow className="w-[17px] h-[17px] stroke-[1.8]" aria-hidden="true" />,
+    tone: 'bg-cyan-50 text-cyan-700',
   },
 };
 
