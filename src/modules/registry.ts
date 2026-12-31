@@ -7,6 +7,7 @@ import { SimplifiedJdModule } from './SimplifiedJdModule';
 import { StorageModule } from './StorageModule';
 import { TalentFlowModule } from './TalentFlowModule';
 import type { ModuleDefinition, ModuleId } from './types';
+import { VaultMatchModule } from './VaultMatchModule';
 import { WhatsAppOutreachModule } from './WhatsAppOutreachModule';
 import { XRaySearchModule } from './XRaySearchModule';
 
@@ -93,10 +94,20 @@ export const MODULES_REGISTRY: ModuleDefinition[] = [
     order: 10,
     title: 'Priority Call',
     subtitle: '(Resume Fitment Check to Auto Reply)',
-    section: 'Workflow Automation',
+    section: 'Workflow Automations',
     status: 'active',
     accentTone: 'bg-slate-100 text-slate-700',
     component: TalentFlowModule,
+  },
+  {
+    id: 'vault-match',
+    order: 11,
+    title: 'Vault Match',
+    subtitle: '(Multiple JDs to Ready Resumes)',
+    section: 'Workflow Automations',
+    status: 'planned',
+    accentTone: 'bg-indigo-50 text-indigo-700',
+    component: VaultMatchModule,
   },
 ];
 

@@ -3,6 +3,7 @@ import {
   FileCheck2,
   FolderOpen,
   Home,
+  Layers,
   Mail,
   MessageSquare,
   Smartphone,
@@ -56,5 +57,7 @@ export function ModuleIcon({ id, className = 'w-[18px] h-[18px]' }: { id: Module
       return <FolderOpen className={`${className} stroke-[1.8]`} aria-hidden="true" />;
     case 'talentflow-ats':
       return <Workflow className={`${className} stroke-[1.8]`} aria-hidden="true" />;
+    case 'vault-match':
+      return <Layers className={`${className} stroke-[1.8]`} aria-hidden="true" />;
   }
 }

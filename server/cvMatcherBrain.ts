@@ -3,7 +3,7 @@ import ExcelJS from 'exceljs';
 import mammoth from 'mammoth';
 import { extractLinks, extractTextItems } from 'unpdf';
 
-export const MAX_RESUMES_PER_BATCH = 50;
+export const MAX_RESUMES_PER_BATCH = 100;
 export const DEFAULT_RECENCY_CUTOFF_YEAR = 2025;
 const OLLAMA_BASE_URL = (process.env.OLLAMA_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'llama3.1:8b';
@@ -43,15 +43,42 @@ export interface ExtractedResumeProfile {
   merged_from: string[];
 }
 
+export interface SkillTierOverrides {
+  mustHaveSkills?: string | string[];
+  primarySkills?: string | string[];
+  secondarySkills?: string | string[];
+  minExp?: number | null;
+  maxExp?: number | null;
+  strictExpGate?: boolean;
+}
+
 export interface JdCriteria {
   core_domain: string;
   must_have_skills: string[];
+  primary_skills: string[];
+  secondary_skills: string[];
+  min_exp: number | null;
+  max_exp: number | null;
+  strict_exp_gate?: boolean;
+  location: string;
+  recency_cutoff_year: number;
+  jd_4grams: string[];
+  user_overrides?: {
+    must_have_skills: boolean;
+    primary_skills: boolean;
+    secondary_skills: boolean;
+    exp?: boolean;
+  };
+}
+
+export interface AutoFillJdResult {
+  core_domain: string;
+  must_have_skills: string[];
+  primary_skills: string[];
   secondary_skills: string[];
   min_exp: number | null;
   max_exp: number | null;
   location: string;
-  recency_cutoff_year: number;
-  jd_4grams: string[];
 }
 
 export interface DuplicateMergeLog {
@@ -86,7 +113,11 @@ export interface EvaluatedCandidate {
   what_to_check: string[];
   matched_must_haves: string[];
   missing_must_haves: string[];
+  matched_primary: string[];
+  missing_primary: string[];
   matched_secondary: string[];
+  resume_last_year?: number | null;
+  is_stale_cv?: boolean;
   badges: Array<'Hidden Gem' | 'Flagged' | 'Duplicates Merged' | '3rd-Party Payroll'>;
   is_hidden_gem: boolean;
   is_flagged: boolean;
@@ -190,7 +221,12 @@ const CANONICAL_SKILLS: Array<{ label: string; patterns: RegExp[] }> = [
   { label: 'Node.js', patterns: [/\bnode(?:\.?js)\b/i] },
   { label: 'Express', patterns: [/\bexpress(?:\.?js)?\b/i] },
   { label: 'Java', patterns: [/\bjava\b(?!script)/i] },
-  { label: 'Spring Boot', patterns: [/\bspring\s*boot\b/i] },
+  { label: 'Spring Boot', patterns: [/\bspring[- ]*boot\b/i, /\bspring\s+mvc\b/i, /\bspring\s+framework\b/i] },
+  { label: 'Hibernate', patterns: [/\bhibernate\b/i, /\bjpa\b/i] },
+  { label: 'JVM', patterns: [/\bjvm\b/i] },
+  { label: 'J2EE', patterns: [/\bj2ee\b/i, /\bjakarta\s+ee\b/i, /\bservlets?\b/i] },
+  { label: 'Maven', patterns: [/\bmaven\b/i] },
+  { label: 'Gradle', patterns: [/\bgradle\b/i] },
   { label: 'Go', patterns: [/\bgolang\b/i, /\bgo\s+programming\b/i] },
   { label: 'C# / .NET', patterns: [/\bc#\b/i, /\b\.net\b/i, /\basp\.net\b/i] },
   { label: 'C++', patterns: [/\bc\+\+\b/i] },
@@ -265,6 +301,7 @@ const HIDDEN_GEM_PRIMITIVES: Record<string, string[]> = {
   'Vector Databases': ['pgvector', 'qdrant', 'pinecone', 'weaviate', 'chromadb', 'faiss', 'milvus'],
   Microservices: ['rest apis', 'graphql', 'kafka', 'docker', 'kubernetes', 'fastapi', 'spring boot'],
   Kubernetes: ['docker', 'aws', 'gcp', 'azure', 'terraform'],
+  Java: ['spring boot', 'hibernate', 'jvm', 'j2ee', 'maven', 'gradle'],
 };
 
 const THIRD_PARTY_PAYROLL_AGENCIES = [
@@ -288,7 +325,6 @@ const TIER_1_PEDIGREE_KEYWORDS = [
   'google',
   'microsoft',
   'amazon',
-  'aws',
   'meta',
   'apple',
   'netflix',
@@ -330,6 +366,14 @@ const TIER_1_PEDIGREE_KEYWORDS = [
   'iiit',
   'bits pilani',
 ];
+
+const THIRD_PARTY_PAYROLL_PATTERNS = THIRD_PARTY_PAYROLL_AGENCIES.map(
+  (kw) => new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+);
+
+const TIER_1_PEDIGREE_PATTERNS = TIER_1_PEDIGREE_KEYWORDS.map(
+  (kw) => new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+);
 
 type DomainBucket =
   | 'AI / GenAI & ML'
@@ -730,17 +774,23 @@ function detectPayrollInfo(blockText: string, companyLine: string): {
   isThirdParty: boolean;
   endClient: string;
 } {
-  const lower = `${companyLine}\n${blockText}`.toLowerCase();
-  const isThirdParty = THIRD_PARTY_PAYROLL_AGENCIES.some((agency) => lower.includes(agency));
+  const combined = `${companyLine}\n${blockText}`;
+  const isThirdParty = THIRD_PARTY_PAYROLL_PATTERNS.some((rx) => rx.test(combined));
   if (!isThirdParty) return { isThirdParty: false, endClient: '' };
 
   const clientMatch =
-    blockText.match(/(?:end\s*client|client|deployed\s+(?:at|to)|deputed\s+(?:at|to))\s*[:-]\s*([A-Za-z0-9 &.,'-]{2,45})/i) ||
+    blockText.match(/(?:end\s*client|client|deployed\s+(?:at|to)|deputed\s+(?:at|to))\s*(?:[:-]\s*|\s+)([A-Z][A-Za-z0-9 &.,'-]{1,40})/) ||
     companyLine.match(/(?:at|for|client)\s+([A-Z][A-Za-z0-9 &.-]{2,35})/);
+
+  const rawEndClient = clientMatch ? clientMatch[1].trim() : '';
+  const cleanEndClient = rawEndClient
+    .replace(/\s+(?:building|using|developing|working|leading|managing|designing|supporting|maintaining|for|with|on|in|and)\b.*$/i, '')
+    .replace(/[.,;:-]+$/, '')
+    .trim();
 
   return {
     isThirdParty: true,
-    endClient: clientMatch ? clientMatch[1].trim() : '',
+    endClient: cleanEndClient,
   };
 }
 
@@ -925,26 +975,185 @@ function build4Grams(text: string): string[] {
   return Array.from(grams);
 }
 
-export async function extractJdCriteria(
-  jdText: string,
-  ollamaModel: string | null
-): Promise<JdCriteria> {
-  const key = sha256(jdText.trim());
-  const cached = jdExtractionCache.get(key);
-  if (cached) return cached;
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-  // Split JD into Must-Have vs Preferred/Nice-to-Have sections deterministically
-  const prefSplitRx = /\n(?:\s*(?:skills\s+preferred|preferred\s+(?:skills|experience|qualifications)|good\s+to\s+have|nice\s+to\s+have|bonus\s+skills|optional)\b[^\n]*)/i;
-  const parts = jdText.split(prefSplitRx);
-  const mainJdPart = parts[0] || jdText;
-  const preferredJdPart = parts.slice(1).join('\n');
+function damerauLevenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return dp[m][n];
+}
 
-  const mustHaveSkills = extractSkillsFromText(mainJdPart);
-  const secondarySkills = extractSkillsFromText(preferredJdPart).filter(
-    (s) => !mustHaveSkills.includes(s)
+function isConfusablePair(aLower: string, bLower: string): boolean {
+  return (
+    (aLower === 'java' && bLower.startsWith('javascript')) ||
+    (bLower === 'java' && aLower.startsWith('javascript')) ||
+    (aLower === 'react' && bLower === 'reactive') ||
+    (bLower === 'react' && aLower === 'reactive')
   );
+}
 
-  // Experience range
+function isCloseTypoMatch(candidateToken: string, targetSkill: string): boolean {
+  const a = candidateToken.trim().toLowerCase().replace(/[^a-z0-9+#.\s]/g, '');
+  const b = targetSkill.trim().toLowerCase().replace(/[^a-z0-9+#.\s]/g, '');
+  // Guardrail: never fuzzy-match short skills (<=4 chars like Java, SQL, AWS, Go, RAG, NLP)
+  if (a.length < 5 || b.length < 5) return false;
+  if (a[0] !== b[0]) return false;
+  if (isConfusablePair(a, b)) return false;
+  const maxLen = Math.max(a.length, b.length);
+  const maxDist = maxLen >= 8 ? 2 : 1;
+  if (Math.abs(a.length - b.length) > maxDist) return false;
+  const dist = damerauLevenshtein(a, b);
+  if (dist > maxDist) return false;
+  return jaroWinkler(a, b) >= 0.86;
+}
+
+function findTypoMatchInText(targetSkill: string, textLower: string): string | null {
+  const targetClean = targetSkill.trim().toLowerCase().replace(/[^a-z0-9+#.\s]/g, '').replace(/\s+/g, ' ');
+  if (targetClean.length < 5) return null;
+  const targetWords = targetClean.split(' ').filter(Boolean);
+  const windowSize = targetWords.length;
+  if (windowSize === 0 || windowSize > 3) return null;
+
+  const words = textLower
+    .replace(/[^a-z0-9+#.\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  const firstChar = targetClean[0];
+
+  for (let i = 0; i <= words.length - windowSize; i += 1) {
+    if (words[i][0] !== firstChar) continue;
+    const phrase = windowSize === 1 ? words[i] : words.slice(i, i + windowSize).join(' ');
+    if (phrase === targetClean) return phrase;
+    if (isCloseTypoMatch(phrase, targetClean)) {
+      return phrase;
+    }
+  }
+  return null;
+}
+
+function parseOptionalExp(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 45) {
+    return raw;
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number.parseFloat(raw.trim());
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 45) return parsed;
+  }
+  return null;
+}
+
+function getResumeLastYear(profile: ExtractedResumeProfile): number | null {
+  const currentYear = 2026;
+  const validTimelineYears = profile.career_timeline
+    .flatMap((t) => [t.end_year, t.start_year])
+    .filter((y): y is number => typeof y === 'number' && y >= 1995 && y <= currentYear);
+  if (validTimelineYears.length > 0) {
+    return Math.max(...validTimelineYears);
+  }
+  if (/\b(present|current|till\s*date|now)\b/i.test(profile.rawText)) {
+    return currentYear;
+  }
+  const textYears = [...profile.rawText.matchAll(/\b(20\d{2}|19\d{2})\b/g)]
+    .map((m) => Number.parseInt(m[1], 10))
+    .filter((y) => y >= 1995 && y <= currentYear);
+  return textYears.length > 0 ? Math.max(...textYears) : null;
+}
+
+function normalizeSkillLabel(raw: string): string {
+  const cleaned = raw.replace(/^[-*•·\d.)\s]+/, '').trim();
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase();
+  const canonical = CANONICAL_SKILLS.find((c) => c.label.toLowerCase() === lower);
+  if (canonical) return canonical.label;
+  // Exact canonical alias match
+  for (const entry of CANONICAL_SKILLS) {
+    if (entry.patterns.some((rx) => new RegExp(`^(?:${rx.source})$`, 'i').test(cleaned))) {
+      return entry.label;
+    }
+  }
+  // Safe typo snap for user-entered skills (e.g. "kubernets" -> "Kubernetes", "sprng boot" -> "Spring Boot")
+  for (const entry of CANONICAL_SKILLS) {
+    if (isCloseTypoMatch(cleaned, entry.label)) {
+      return entry.label;
+    }
+  }
+  return cleaned;
+}
+
+export function parseSkillList(raw: unknown, maxItems = 15): string[] {
+  const tokens: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        tokens.push(...item.split(/[,;\n|]+/));
+      }
+    }
+  } else if (typeof raw === 'string') {
+    tokens.push(...raw.split(/[,;\n|]+/));
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    const label = normalizeSkillLabel(token);
+    if (!label || label.length < 2) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label.slice(0, 48));
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function dedupeSkillTiers(
+  mustHave: string[],
+  primary: string[],
+  secondary: string[]
+): {
+  must_have_skills: string[];
+  primary_skills: string[];
+  secondary_skills: string[];
+} {
+  const used = new Set<string>();
+  const keepUnique = (list: string[]): string[] => {
+    const result: string[] = [];
+    for (const item of list) {
+      const cleaned = item.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (used.has(key)) continue;
+      used.add(key);
+      result.push(cleaned);
+    }
+    return result;
+  };
+
+  // Precedence: Must-Have > Primary > Secondary
+  return {
+    must_have_skills: keepUnique(mustHave),
+    primary_skills: keepUnique(primary),
+    secondary_skills: keepUnique(secondary),
+  };
+}
+
+function extractExpRangeFromJd(jdText: string): { min_exp: number | null; max_exp: number | null } {
   const rangeMatch = jdText.match(/(\d{1,2})\s*(?:-|to|–)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)/i);
   const minOnlyMatch = jdText.match(/(\d{1,2})\s*\+?\s*(?:years?|yrs?)/i);
   const minExp = rangeMatch
@@ -957,22 +1166,142 @@ export async function extractJdCriteria(
     : minExp !== null
       ? minExp + 4
       : null;
+  return { min_exp: minExp, max_exp: maxExp };
+}
 
-  let criteria: JdCriteria = {
-    core_domain: classifyDomain(jdText),
-    must_have_skills: mustHaveSkills.slice(0, 12),
-    secondary_skills: secondarySkills.slice(0, 10),
-    min_exp: minExp,
-    max_exp: maxExp,
-    location: extractLocationFromText(jdText),
-    recency_cutoff_year: DEFAULT_RECENCY_CUTOFF_YEAR,
-    jd_4grams: build4Grams(jdText),
+export function autoFillCriteriaFromJd(jdText: string): AutoFillJdResult {
+  const trimmed = (jdText || '').trim();
+  const prefSplitRx =
+    /\n(?:\s*(?:skills\s+preferred|preferred\s+(?:skills|experience|qualifications)|good\s+to\s+have|nice\s+to\s+have|bonus\s+skills|optional|desirable|plus)\b[^\n]*)/i;
+  const parts = trimmed.split(prefSplitRx);
+  const mainJdPart = parts[0] || trimmed;
+  const preferredJdPart = parts.slice(1).join('\n');
+
+  // Identify explicit Must-Have / Mandatory lines inside main JD
+  const explicitMustLines: string[] = [];
+  const otherMainLines: string[] = [];
+  const mustLineRx =
+    /\b(?:must[- ]?have|mandatory|required|non[- ]?negotiable|essential|hands[- ]?on\s+experience\s+in|strong\s+(?:proficiency|expertise|experience)\s+(?:in|with))\b/i;
+
+  for (const line of mainJdPart.split(/\r?\n/)) {
+    if (mustLineRx.test(line)) explicitMustLines.push(line);
+    else otherMainLines.push(line);
+  }
+
+  // Score canonical skills by frequency in main JD so the true core stack surfaces first
+  const countSkillHits = (text: string, label: string): number => {
+    const entry = CANONICAL_SKILLS.find((c) => c.label === label);
+    if (!entry) return 0;
+    let total = 0;
+    for (const rx of entry.patterns) {
+      const m = text.match(new RegExp(rx.source, 'gi'));
+      if (m) total += m.length;
+    }
+    return total;
   };
 
-  if (ollamaModel) {
+  const rankByFrequency = (skills: string[], text: string): string[] =>
+    [...skills].sort((a, b) => countSkillHits(text, b) - countSkillHits(text, a));
+
+  const mainAllSkills = rankByFrequency(extractSkillsFromText(mainJdPart), mainJdPart);
+  const explicitMustSkills = rankByFrequency(
+    extractSkillsFromText(explicitMustLines.join('\n')),
+    mainJdPart
+  );
+  const otherMainSkills = rankByFrequency(
+    extractSkillsFromText(otherMainLines.join('\n')),
+    mainJdPart
+  );
+  const preferredSkills = extractSkillsFromText(preferredJdPart);
+
+  let mustHave: string[] = [];
+  let primary: string[] = [];
+  let secondary: string[] = [...preferredSkills];
+
+  if (explicitMustSkills.length > 0) {
+    mustHave = explicitMustSkills.slice(0, 4);
+    primary = [...otherMainSkills, ...explicitMustSkills.slice(4)].slice(0, 6);
+  } else if (mainAllSkills.length > 0) {
+    const mustCount = Math.min(3, Math.max(1, Math.ceil(mainAllSkills.length * 0.35)));
+    mustHave = mainAllSkills.slice(0, mustCount);
+    primary = mainAllSkills.slice(mustCount, mustCount + 6);
+  }
+
+  // If preferred section didn't exist, place tail main skills as Secondary bonus
+  if (secondary.length === 0 && mainAllSkills.length > mustHave.length + primary.length) {
+    secondary = mainAllSkills.slice(mustHave.length + primary.length, mustHave.length + primary.length + 5);
+  }
+
+  const tiers = dedupeSkillTiers(
+    mustHave.slice(0, 6),
+    primary.slice(0, 8),
+    secondary.slice(0, 8)
+  );
+  const { min_exp, max_exp } = extractExpRangeFromJd(trimmed);
+
+  return {
+    core_domain: classifyDomain(trimmed),
+    must_have_skills: tiers.must_have_skills,
+    primary_skills: tiers.primary_skills,
+    secondary_skills: tiers.secondary_skills,
+    min_exp,
+    max_exp,
+    location: extractLocationFromText(trimmed),
+  };
+}
+
+export async function extractJdCriteria(
+  jdText: string,
+  ollamaModel: string | null,
+  overrides?: SkillTierOverrides
+): Promise<JdCriteria> {
+  const overrideMust = parseSkillList(overrides?.mustHaveSkills, 15);
+  const overridePrimary = parseSkillList(overrides?.primarySkills, 15);
+  const overrideSecondary = parseSkillList(overrides?.secondarySkills, 15);
+
+  const hasMustOverride = overrideMust.length > 0;
+  const hasPrimaryOverride = overridePrimary.length > 0;
+  const hasSecondaryOverride = overrideSecondary.length > 0;
+  const overrideMinExp = parseOptionalExp(overrides?.minExp);
+  const overrideMaxExp = parseOptionalExp(overrides?.maxExp);
+  const hasExpOverride = overrideMinExp !== null || overrideMaxExp !== null;
+  const strictExpGate = Boolean(overrides?.strictExpGate) && hasExpOverride;
+
+  const key = sha256(
+    JSON.stringify({
+      jd: jdText.trim(),
+      m: overrideMust,
+      p: overridePrimary,
+      s: overrideSecondary,
+      minE: overrideMinExp,
+      maxE: overrideMaxExp,
+      strictE: strictExpGate,
+    })
+  );
+  const cached = jdExtractionCache.get(key);
+  if (cached) return cached;
+
+  const auto = autoFillCriteriaFromJd(jdText);
+
+  let mustHaveSkills = hasMustOverride ? overrideMust : auto.must_have_skills;
+  let primarySkills = hasPrimaryOverride ? overridePrimary : auto.primary_skills;
+  let secondarySkills = hasSecondaryOverride ? overrideSecondary : auto.secondary_skills;
+  let coreDomain = auto.core_domain;
+  let minExp = hasExpOverride ? overrideMinExp : auto.min_exp;
+  let maxExp = hasExpOverride ? overrideMaxExp : auto.max_exp;
+  if (minExp !== null && maxExp !== null && maxExp < minExp) {
+    const tmp = minExp;
+    minExp = maxExp;
+    maxExp = tmp;
+  }
+  let location = auto.location;
+  let recencyCutoffYear = DEFAULT_RECENCY_CUTOFF_YEAR;
+
+  if (ollamaModel && (!hasMustOverride || !hasPrimaryOverride || !hasSecondaryOverride)) {
     const llmJd = await callOllamaJson<{
       core_domain?: string;
       must_have_skills?: string[];
+      primary_skills?: string[];
       secondary_skills?: string[];
       min_exp?: number | null;
       max_exp?: number | null;
@@ -980,31 +1309,48 @@ export async function extractJdCriteria(
       recency_cutoff_year?: number;
     }>(
       ollamaModel,
-      `Extract structured hiring criteria from this JD as JSON with keys: core_domain, must_have_skills (array), secondary_skills (array), min_exp (number or null), max_exp (number or null), location (string), recency_cutoff_year (number, default 2025).\n\nJD:\n${jdText.slice(0, 8000)}`
+      `Extract structured hiring criteria from this JD as JSON with keys: core_domain, must_have_skills (array, core gating skills), primary_skills (array, daily hands-on skills), secondary_skills (array, nice-to-have bonus skills), min_exp (number or null), max_exp (number or null), location (string), recency_cutoff_year (number, default 2025).\n\nJD:\n${jdText.slice(0, 8000)}`
     );
 
     if (llmJd) {
-      criteria = {
-        ...criteria,
-        core_domain: llmJd.core_domain || criteria.core_domain,
-        must_have_skills:
-          Array.isArray(llmJd.must_have_skills) && llmJd.must_have_skills.length > 0
-            ? llmJd.must_have_skills.slice(0, 12)
-            : criteria.must_have_skills,
-        secondary_skills:
-          Array.isArray(llmJd.secondary_skills) && llmJd.secondary_skills.length > 0
-            ? llmJd.secondary_skills.slice(0, 10)
-            : criteria.secondary_skills,
-        min_exp: typeof llmJd.min_exp === 'number' ? llmJd.min_exp : criteria.min_exp,
-        max_exp: typeof llmJd.max_exp === 'number' ? llmJd.max_exp : criteria.max_exp,
-        location: typeof llmJd.location === 'string' && llmJd.location ? llmJd.location : criteria.location,
-        recency_cutoff_year:
-          typeof llmJd.recency_cutoff_year === 'number'
-            ? llmJd.recency_cutoff_year
-            : DEFAULT_RECENCY_CUTOFF_YEAR,
-      };
+      coreDomain = llmJd.core_domain || coreDomain;
+      if (!hasMustOverride && Array.isArray(llmJd.must_have_skills) && llmJd.must_have_skills.length > 0) {
+        mustHaveSkills = parseSkillList(llmJd.must_have_skills, 10);
+      }
+      if (!hasPrimaryOverride && Array.isArray(llmJd.primary_skills) && llmJd.primary_skills.length > 0) {
+        primarySkills = parseSkillList(llmJd.primary_skills, 10);
+      }
+      if (!hasSecondaryOverride && Array.isArray(llmJd.secondary_skills) && llmJd.secondary_skills.length > 0) {
+        secondarySkills = parseSkillList(llmJd.secondary_skills, 10);
+      }
+      if (!hasExpOverride && typeof llmJd.min_exp === 'number') minExp = llmJd.min_exp;
+      if (!hasExpOverride && typeof llmJd.max_exp === 'number') maxExp = llmJd.max_exp;
+      if (typeof llmJd.location === 'string' && llmJd.location) location = llmJd.location;
+      if (typeof llmJd.recency_cutoff_year === 'number') recencyCutoffYear = llmJd.recency_cutoff_year;
     }
   }
+
+  // Enforce strict cross-tier deduplication: Must-Have > Primary > Secondary
+  const deduped = dedupeSkillTiers(mustHaveSkills, primarySkills, secondarySkills);
+
+  const criteria: JdCriteria = {
+    core_domain: coreDomain,
+    must_have_skills: deduped.must_have_skills,
+    primary_skills: deduped.primary_skills,
+    secondary_skills: deduped.secondary_skills,
+    min_exp: minExp,
+    max_exp: maxExp,
+    strict_exp_gate: strictExpGate,
+    location,
+    recency_cutoff_year: recencyCutoffYear,
+    jd_4grams: build4Grams(jdText),
+    user_overrides: {
+      must_have_skills: hasMustOverride,
+      primary_skills: hasPrimaryOverride,
+      secondary_skills: hasSecondaryOverride,
+      exp: hasExpOverride,
+    },
+  };
 
   jdExtractionCache.set(key, criteria);
   return criteria;
@@ -1246,35 +1592,142 @@ async function mapWithConcurrency<T, R>(
 // ============================================================================
 // STEP 4: DETERMINISTIC ANTI-STUFFING, HIDDEN GEM & SCORING ENGINE (0-100%)
 // ============================================================================
+function exactSkillRegex(skillLabel: string): RegExp {
+  const escaped = escapeRegExp(skillLabel.trim());
+  if (/^[a-z0-9]/i.test(skillLabel) && /[a-z0-9]$/i.test(skillLabel)) {
+    return new RegExp(`\\b${escaped}\\b`, 'i');
+  }
+  return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i');
+}
+
+function textMatchesSkill(targetSkill: string, textLower: string): boolean {
+  const targetLower = targetSkill.trim().toLowerCase();
+  if (!targetLower) return false;
+  const canonical = CANONICAL_SKILLS.find((c) => c.label.toLowerCase() === targetLower);
+  if (canonical) {
+    return canonical.patterns.some((rx) => rx.test(textLower));
+  }
+  return exactSkillRegex(targetLower).test(textLower);
+}
+
+function buildWorkBodyWithoutSkillsHeader(rawText: string): string {
+  const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const bodyLines: string[] = [];
+  let inSkillsBlock = false;
+  let sawExperienceSection = false;
+
+  for (const line of lines) {
+    if (
+      /^(?:technical\s+)?skills|core\s+competencies|tech\s+stack|technologies|expertise|tools\s*&\s*technologies/i.test(
+        line
+      ) &&
+      line.length < 55
+    ) {
+      inSkillsBlock = true;
+      continue;
+    }
+    if (
+      /^(?:work\s+)?experience|professional\s+experience|employment|career\s+history|projects/i.test(line) &&
+      line.length < 55
+    ) {
+      inSkillsBlock = false;
+      sawExperienceSection = true;
+      continue;
+    }
+    if (/^education|certifications|awards|publications/i.test(line) && line.length < 40) {
+      inSkillsBlock = false;
+      continue;
+    }
+    if (inSkillsBlock) continue;
+    bodyLines.push(line);
+  }
+
+  // Only treat header-skills stripping as authoritative if we found explicit section headers or substantial body lines
+  if (sawExperienceSection || bodyLines.length >= 3) {
+    return bodyLines.join('\n');
+  }
+  return rawText;
+}
+
+function checkSkillEvidence(
+  targetSkill: string,
+  profile: ExtractedResumeProfile,
+  workBodyLower: string,
+  timelineSkillsSet: Set<string>,
+  headerSkillsSet: Set<string>
+): { matchedInWork: boolean; headerOnly: boolean; viaPrimitive?: string; typoMatched?: string } {
+  const targetLower = targetSkill.trim().toLowerCase();
+  const inWork = timelineSkillsSet.has(targetLower) || textMatchesSkill(targetSkill, workBodyLower);
+  if (inWork) {
+    return { matchedInWork: true, headerOnly: false };
+  }
+
+  // Safe spelling-mistake check inside work body (length >= 5, guarded against false friends)
+  const typoWork = findTypoMatchInText(targetSkill, workBodyLower);
+  if (typoWork) {
+    return { matchedInWork: true, headerOnly: false, typoMatched: typoWork };
+  }
+
+  const canonical = CANONICAL_SKILLS.find((c) => c.label.toLowerCase() === targetLower);
+  const canonicalKey = canonical?.label || targetSkill;
+  const primitives = HIDDEN_GEM_PRIMITIVES[canonicalKey] || [];
+  for (const prim of primitives) {
+    const primEntry = CANONICAL_SKILLS.find((c) => c.label.toLowerCase() === prim);
+    if (timelineSkillsSet.has(prim)) {
+      return { matchedInWork: false, headerOnly: false, viaPrimitive: primEntry?.label || prim };
+    }
+    if (primEntry && primEntry.patterns.some((rx) => rx.test(workBodyLower))) {
+      return { matchedInWork: false, headerOnly: false, viaPrimitive: primEntry.label };
+    }
+    if (!primEntry && textMatchesSkill(prim, workBodyLower)) {
+      return { matchedInWork: false, headerOnly: false, viaPrimitive: prim };
+    }
+  }
+
+  const inHeader =
+    headerSkillsSet.has(targetLower) ||
+    profile.header_skills.some((h) => h.toLowerCase() === targetLower);
+  if (inHeader) {
+    return { matchedInWork: false, headerOnly: true };
+  }
+
+  return { matchedInWork: false, headerOnly: false };
+}
+
 function candidateHasSkillOrPrimitive(
   targetSkill: string,
   candidateSkillSet: Set<string>,
   rawLower: string
-): { matched: boolean; viaPrimitive?: string } {
+): { matched: boolean; viaPrimitive?: string; typoMatched?: string } {
   const targetLower = targetSkill.toLowerCase();
   if (candidateSkillSet.has(targetLower)) {
     return { matched: true };
   }
 
-  const canonical = CANONICAL_SKILLS.find((c) => c.label.toLowerCase() === targetLower);
-  if (canonical && canonical.patterns.some((rx) => rx.test(rawLower))) {
+  if (textMatchesSkill(targetSkill, rawLower)) {
     return { matched: true };
   }
 
-  // Exact substring fallback for custom JD terms
-  if (targetLower.length >= 3 && rawLower.includes(targetLower)) {
-    return { matched: true };
+  // Safe spelling-mistake match (length >= 5, first-letter match, Damerau-Levenshtein bounded)
+  const typoToken = findTypoMatchInText(targetSkill, rawLower);
+  if (typoToken) {
+    return { matched: true, typoMatched: typoToken };
   }
 
   // Hidden Gem Primitive check
-  const primitives = HIDDEN_GEM_PRIMITIVES[targetSkill] || [];
+  const canonical = CANONICAL_SKILLS.find((c) => c.label.toLowerCase() === targetLower);
+  const canonicalKey = canonical?.label || targetSkill;
+  const primitives = HIDDEN_GEM_PRIMITIVES[canonicalKey] || [];
   for (const prim of primitives) {
-    if (candidateSkillSet.has(prim)) {
-      return { matched: true, viaPrimitive: prim };
-    }
     const primEntry = CANONICAL_SKILLS.find((c) => c.label.toLowerCase() === prim);
+    if (candidateSkillSet.has(prim)) {
+      return { matched: true, viaPrimitive: primEntry?.label || prim };
+    }
     if (primEntry && primEntry.patterns.some((rx) => rx.test(rawLower))) {
       return { matched: true, viaPrimitive: primEntry.label };
+    }
+    if (!primEntry && textMatchesSkill(prim, rawLower)) {
+      return { matched: true, viaPrimitive: prim };
     }
   }
 
@@ -1292,6 +1745,7 @@ function scoreCandidateDeterministically(
     .map((t) => `${t.title} ${t.company} ${t.concrete_project_scope} ${t.skills_used.join(' ')}`)
     .join('\n')
     .toLowerCase();
+  const workBodyLower = buildWorkBodyWithoutSkillsHeader(profile.rawText).toLowerCase();
 
   const recentEntries = profile.career_timeline.slice(0, 2);
   const recentText = recentEntries
@@ -1308,10 +1762,19 @@ function scoreCandidateDeterministically(
     ...extractSkillsFromText(profile.rawText).map((s) => s.toLowerCase()),
   ]);
 
-  // 1. Must-Have Matching (up to 60 pts) + Primitive Rescue
+  const hasMust = jd.must_have_skills.length > 0;
+  const hasPrimary = jd.primary_skills.length > 0;
+  // Transparent 100-pt weights: Must-Have (35) + Primary (35) + Secondary Bonus (10) + Exp & Recency (20)
+  // If one of Must-Have or Primary is omitted, reallocate its 35 pts cleanly so top matches still reach 90-100%.
+  const mustWeight = hasMust ? (hasPrimary ? 35 : 70) : 0;
+  const primaryWeight = hasPrimary ? (hasMust ? 35 : 70) : 0;
+  const secondaryWeight = 10;
+
+  // 1. Must-Have Matching (Gate + 35 pts)
   const matchedMustHaves: string[] = [];
   const missingMustHaves: string[] = [];
   const primitiveRescues: string[] = [];
+  const typoMatches: string[] = [];
   let recentCoreHits = 0;
   let staleCoreHits = 0;
 
@@ -1322,71 +1785,171 @@ function scoreCandidateDeterministically(
       if (check.viaPrimitive) {
         primitiveRescues.push(`${skill} (via ${check.viaPrimitive})`);
       }
-
+      if (check.typoMatched) {
+        typoMatches.push(`'${check.typoMatched}' → ${skill}`);
+      }
       const inRecent =
-        recentText.includes(skill.toLowerCase()) ||
-        (check.viaPrimitive ? recentText.includes(check.viaPrimitive.toLowerCase()) : false) ||
-        recentEntries.some((r) => (r.end_year ?? 0) >= jd.recency_cutoff_year);
-
-      if (inRecent) recentCoreHits += 1;
-      else staleCoreHits += 1;
+        textMatchesSkill(skill, recentText) ||
+        (check.viaPrimitive ? textMatchesSkill(check.viaPrimitive, recentText) : false) ||
+        (check.typoMatched ? recentText.includes(check.typoMatched) : false);
+      const latestEndYear = recentEntries[0]?.end_year ?? null;
+      if (inRecent && (latestEndYear === null || latestEndYear >= jd.recency_cutoff_year)) {
+        recentCoreHits += 1;
+      } else if (!inRecent && profile.career_timeline.length > 0 && latestEndYear !== null && latestEndYear < jd.recency_cutoff_year) {
+        staleCoreHits += 1;
+      } else if (inRecent) {
+        recentCoreHits += 1;
+      } else {
+        staleCoreHits += 1;
+      }
     } else {
       missingMustHaves.push(skill);
     }
   }
 
-  const mustHaveRatio =
-    jd.must_have_skills.length > 0 ? matchedMustHaves.length / jd.must_have_skills.length : 0.7;
-  let score = Math.round(mustHaveRatio * 58);
+  let score = 0;
+  if (hasMust) {
+    score += Math.round((matchedMustHaves.length / jd.must_have_skills.length) * mustWeight);
+  } else if (!hasPrimary) {
+    score += 45;
+  }
 
   if (missingMustHaves.length > 0) {
     whatToCheck.push(`Verify missing/unclear must-haves: ${missingMustHaves.slice(0, 4).join(', ')}.`);
   }
 
-  // 2. Recency Anchor (2025-2026) — +16 pts max or -12 penalty if stale (12-18+ months ago)
-  const latestEndYear = profile.career_timeline[0]?.end_year ?? null;
-  if (recentCoreHits > 0 && (latestEndYear === null || latestEndYear >= jd.recency_cutoff_year)) {
-    score += 16;
-  } else if (staleCoreHits > 0 && recentCoreHits === 0) {
-    score -= 12;
-    whatToCheck.push(
-      `Core skills last evidenced before ${jd.recency_cutoff_year} (12–18+ months ago) — confirm recent hands-on delivery.`
-    );
-  } else if (matchedMustHaves.length > 0) {
-    score += 8;
-  }
+  // 2. Primary Skills Close-Match Ranking (35 pts, negotiable ~60% threshold: e.g. 3 of 5 is already strong)
+  const matchedPrimary: string[] = [];
+  const missingPrimary: string[] = [];
+  let primaryWeightedSum = 0;
 
-  // 3. Secondary Skills Bonus (+8 pts if ANY 1 secondary skill matches)
-  const matchedSecondary: string[] = [];
-  for (const sec of jd.secondary_skills) {
-    if (candidateHasSkillOrPrimitive(sec, allCandidateSkills, rawLower).matched) {
-      matchedSecondary.push(sec);
+  for (const skill of jd.primary_skills) {
+    const check = candidateHasSkillOrPrimitive(skill, allCandidateSkills, rawLower);
+    if (check.matched) {
+      matchedPrimary.push(skill);
+      if (check.viaPrimitive) {
+        primitiveRescues.push(`${skill} (via ${check.viaPrimitive})`);
+      }
+      if (check.typoMatched) {
+        typoMatches.push(`'${check.typoMatched}' → ${skill}`);
+      }
+      const inRecent =
+        textMatchesSkill(skill, recentText) ||
+        (check.viaPrimitive ? textMatchesSkill(check.viaPrimitive, recentText) : false) ||
+        (check.typoMatched ? recentText.includes(check.typoMatched) : false);
+      const inWorkBody =
+        textMatchesSkill(skill, workBodyLower) ||
+        allTimelineSkills.has(skill.toLowerCase()) ||
+        (check.typoMatched ? workBodyLower.includes(check.typoMatched) : false);
+      if (check.viaPrimitive) {
+        primaryWeightedSum += inRecent ? 0.55 : 0.45;
+        if (inRecent) recentCoreHits += 1;
+      } else if (inRecent) {
+        primaryWeightedSum += 1.0;
+        recentCoreHits += 1;
+      } else if (inWorkBody) {
+        primaryWeightedSum += 0.85;
+      } else {
+        primaryWeightedSum += 0.5;
+      }
+    } else {
+      missingPrimary.push(skill);
     }
   }
-  if (matchedSecondary.length > 0) {
-    score += 8;
+
+  if (hasPrimary) {
+    const totalPrimary = jd.primary_skills.length;
+    const primaryTarget = Math.max(1, Math.ceil(totalPrimary * 0.6)); // e.g. 5 -> 3, 4 -> 3, 3 -> 2
+    if (primaryWeightedSum >= primaryTarget) {
+      const extraRatio =
+        totalPrimary > primaryTarget
+          ? Math.min(1, (primaryWeightedSum - primaryTarget) / (totalPrimary - primaryTarget))
+          : 1;
+      score += Math.round(primaryWeight * (0.85 + 0.15 * extraRatio));
+    } else {
+      score += Math.round(primaryWeight * (primaryWeightedSum / primaryTarget) * 0.65);
+    }
+  }
+  if (missingPrimary.length > 0) {
+    const primaryTarget = Math.max(1, Math.ceil(jd.primary_skills.length * 0.6));
+    if (matchedPrimary.length >= primaryTarget) {
+      whatToCheck.push(`Negotiable primary gap (${matchedPrimary.length}/${jd.primary_skills.length} met): ${missingPrimary.slice(0, 4).join(', ')}.`);
+    } else {
+      whatToCheck.push(`Check primary skill depth (${matchedPrimary.length}/${jd.primary_skills.length} met): ${missingPrimary.slice(0, 4).join(', ')}.`);
+    }
   }
 
-  // 4. Experience ±40% Tolerance (+12 pts)
+  // 3. Secondary Skills Bonus (ANY 1 match unlocks full +10 pts; missing never penalizes)
+  const matchedSecondary: string[] = [];
+  for (const sec of jd.secondary_skills) {
+    const check = candidateHasSkillOrPrimitive(sec, allCandidateSkills, rawLower);
+    if (check.matched) {
+      matchedSecondary.push(sec);
+      if (check.typoMatched) {
+        typoMatches.push(`'${check.typoMatched}' → ${sec}`);
+      }
+    }
+  }
+  if (jd.secondary_skills.length > 0 && matchedSecondary.length >= 1) {
+    score += secondaryWeight;
+  } else if (jd.secondary_skills.length === 0 && (matchedMustHaves.length > 0 || matchedPrimary.length > 0)) {
+    score += 5;
+  }
+
+  if (typoMatches.length > 0) {
+    whatToCheck.push(`Spelling match (${Array.from(new Set(typoMatches)).slice(0, 3).join(', ')}) — confirm exact skill.`);
+  }
+
+  // 4. Experience (±40% tolerance + stale-CV honesty) + Recency (+20 pts max combined)
+  const resumeLastYear = getResumeLastYear(profile);
+  const isStaleCv = resumeLastYear !== null && resumeLastYear <= jd.recency_cutoff_year - 2;
+  const latestEndYear = profile.career_timeline[0]?.end_year ?? null;
+  if (recentCoreHits > 0 && (latestEndYear === null || latestEndYear >= jd.recency_cutoff_year)) {
+    score += 10;
+  } else if ((staleCoreHits > 0 && recentCoreHits === 0) || isStaleCv) {
+    score -= 10;
+    whatToCheck.push(
+      resumeLastYear
+        ? `CV ends ${resumeLastYear} — verify recent hands-on delivery.`
+        : `Core skills last evidenced before ${jd.recency_cutoff_year} — confirm recent hands-on delivery.`
+    );
+  } else if (matchedMustHaves.length > 0 || matchedPrimary.length > 0) {
+    score += 5;
+  }
+
   const exp = profile.total_exp_years;
-  if (jd.min_exp !== null && jd.max_exp !== null && exp !== null) {
-    const lowTol = jd.min_exp * 0.6;
-    const highTol = jd.max_exp * 1.4;
-    if (exp >= jd.min_exp && exp <= jd.max_exp) {
-      score += 12;
-    } else if (exp >= lowTol && exp <= highTol) {
-      score += 8;
+  const hasMin = jd.min_exp !== null;
+  const hasMax = jd.max_exp !== null;
+  if ((hasMin || hasMax) && exp !== null) {
+    const min = jd.min_exp ?? 0;
+    const max = jd.max_exp ?? 99;
+    const lowTol = hasMin ? min * 0.6 : 0;
+    const highTol = hasMax ? max * 1.4 : 99;
+    if (exp >= min && exp <= max) {
+      score += 10;
+    } else if (isStaleCv) {
+      score += 6;
       whatToCheck.push(
-        `Experience (${exp} yrs) sits slightly outside ${jd.min_exp}–${jd.max_exp} yrs target but within ±40% tolerance.`
+        `CV states ${exp} yrs (ends ${resumeLastYear}) — verify current total experience.`
+      );
+    } else if (exp >= lowTol && exp <= highTol) {
+      score += 6;
+      const rangeLabel = hasMin && hasMax ? `${min}–${max}` : hasMin ? `${min}+` : `up to ${max}`;
+      whatToCheck.push(
+        `Experience (${exp} yrs) slightly outside ${rangeLabel} yrs target (within tolerance).`
       );
     } else {
       score += 2;
+      const rangeLabel = hasMin && hasMax ? `${min}–${max}` : hasMin ? `${min}+` : `up to ${max}`;
       whatToCheck.push(
-        `Experience (${exp} yrs) differs notably from ${jd.min_exp}–${jd.max_exp} yrs target — align level expectations.`
+        `Experience (${exp} yrs) outside ${rangeLabel} yrs target — align level.`
       );
     }
+  } else if (hasMin || hasMax) {
+    score += 6;
+    whatToCheck.push('Total experience not clearly stated — confirm on call.');
   } else {
-    score += 8;
+    score += 6;
   }
 
   // 5. Anti-Stuffing Check (JD 4-grams >= 3 OR header-only skills with 0 timeline mentions)
@@ -1403,9 +1966,10 @@ function scoreCandidateDeterministically(
     const skLower = skill.toLowerCase();
     const isJdRelevant =
       jd.must_have_skills.some((m) => m.toLowerCase() === skLower) ||
+      jd.primary_skills.some((p) => p.toLowerCase() === skLower) ||
       jd.secondary_skills.some((s) => s.toLowerCase() === skLower);
     if (!isJdRelevant) return false;
-    return !timelineText.includes(skLower) && !allTimelineSkills.has(skLower);
+    return !textMatchesSkill(skill, timelineText) && !allTimelineSkills.has(skLower);
   });
 
   let isFlagged = false;
@@ -1424,15 +1988,23 @@ function scoreCandidateDeterministically(
     );
   }
 
-  // 6. Hidden Gem Rescue (Strong pedigree or GitHub + core primitives + sparse project bullets < 35 words)
-  const hasTier1Pedigree = TIER_1_PEDIGREE_KEYWORDS.some((kw) => rawLower.includes(kw));
+  // 6. Hidden Gem Rescue (Strong employer/school pedigree or GitHub + sparse bullets, or underlying primitives)
+  const companyAndClientText = profile.career_timeline
+    .map((t) => `${t.company} ${t.end_client_if_payroll}`)
+    .join(' ');
+  const hasTier1Company = TIER_1_PEDIGREE_PATTERNS.some((rx) => rx.test(companyAndClientText));
+  const hasTier1School = /\b(iit|nit|iiit|bits\s+pilani|iisc)\b/i.test(
+    `${profile.highest_education} ${profile.rawText}`
+  );
+  const hasTier1Pedigree = hasTier1Company || hasTier1School;
   const avgBulletWords =
     profile.career_timeline.length > 0
       ? profile.career_timeline.reduce((acc, item) => acc + item.bullet_word_count, 0) /
         profile.career_timeline.length
       : 0;
   const hasSparseBullets = avgBulletWords > 0 && avgBulletWords < 35;
-  const hasCoreMatch = matchedMustHaves.length > 0 || primitiveRescues.length > 0;
+  const hasCoreMatch =
+    matchedMustHaves.length > 0 || matchedPrimary.length > 0 || primitiveRescues.length > 0;
 
   let isHiddenGem = false;
   if (
@@ -1440,8 +2012,8 @@ function scoreCandidateDeterministically(
     (primitiveRescues.length > 0 || ((hasTier1Pedigree || Boolean(profile.github_url)) && hasSparseBullets))
   ) {
     isHiddenGem = true;
-    score += 8;
-    if (hasSparseBullets) {
+    if ((hasTier1Pedigree || Boolean(profile.github_url)) && hasSparseBullets) {
+      score += 4;
       whatToCheck.push(
         `Hidden Gem probe: concise CV project descriptions (<35 words avg) despite strong ${
           profile.github_url ? 'GitHub/' : ''
@@ -1454,7 +2026,7 @@ function scoreCandidateDeterministically(
     }
   }
 
-  // Clamp 0–100
+  // Clamp 5–100
   const finalScore = Math.max(5, Math.min(100, Math.round(score)));
 
   const currentRole = profile.career_timeline[0];
@@ -1471,9 +2043,10 @@ function scoreCandidateDeterministically(
   }
 
   // Build 2 crisp plain-English sentences for "Why It Matches"
+  const coreHighlights = [...matchedMustHaves.slice(0, 3), ...matchedPrimary.slice(0, 3)];
   const sentence1 =
-    matchedMustHaves.length > 0
-      ? `Demonstrates ${matchedMustHaves.slice(0, 4).join(', ')}${
+    coreHighlights.length > 0
+      ? `Demonstrates ${coreHighlights.slice(0, 5).join(', ')}${
           primitiveRescues.length > 0 ? ` (including ${primitiveRescues[0]})` : ''
         } across ${currentRole?.title ? `${currentRole.title} work` : 'relevant projects'}.`
       : `Brings aligned ${jd.core_domain} engineering background with ${
@@ -1527,7 +2100,11 @@ function scoreCandidateDeterministically(
     what_to_check: whatToCheck,
     matched_must_haves: matchedMustHaves,
     missing_must_haves: missingMustHaves,
+    matched_primary: matchedPrimary,
+    missing_primary: missingPrimary,
     matched_secondary: matchedSecondary,
+    resume_last_year: resumeLastYear,
+    is_stale_cv: isStaleCv,
     badges,
     is_hidden_gem: isHiddenGem,
     is_flagged: isFlagged,
@@ -1541,25 +2118,34 @@ export async function runCandidateTriageBatch(params: {
   jdText: string;
   files: UploadedResumeFile[];
   preferOllama?: boolean;
+  overrides?: SkillTierOverrides;
 }): Promise<TriageBatchResponse> {
   const startedAt = Date.now();
-  const { jdText, files, preferOllama = true } = params;
+  const { jdText, files, preferOllama = true, overrides } = params;
 
   const ollamaModel = preferOllama ? await isOllamaReachable() : null;
 
   // Step 1: Parse files & Silent Deduplication
   const parsedProfiles: ExtractedResumeProfile[] = [];
   const parseErrors: DroppedCandidateLog[] = [];
+  const nearMisses: NearMissSummary[] = [];
 
   for (const file of files.slice(0, MAX_RESUMES_PER_BATCH)) {
     try {
       const rawText = await extractTextFromResume(file);
       if (!rawText || rawText.length < 40) {
+        const emptyReason = 'Empty or scanned image-only resume (no selectable text extracted)';
         parseErrors.push({
           filename: file.filename,
           candidateName: file.filename.replace(/\.(pdf|docx)$/i, ''),
           detectedDomain: 'Unreadable / Empty',
-          reason: 'Empty or scanned image-only resume (no selectable text extracted)',
+          reason: emptyReason,
+        });
+        nearMisses.push({
+          filename: file.filename,
+          candidateName: file.filename.replace(/\.(pdf|docx)$/i, ''),
+          detectedDomain: 'Unreadable / Empty',
+          reason: 'Low/no selectable text PDF — open manually to verify core skills before discarding.',
         });
         continue;
       }
@@ -1576,10 +2162,10 @@ export async function runCandidateTriageBatch(params: {
 
   const { unique, merges } = deduplicateProfiles(parsedProfiles);
 
-  // Step 2: JD Criteria Extraction (1x, cached)
-  const jdCriteria = await extractJdCriteria(jdText, ollamaModel);
+  // Step 2: JD Criteria Extraction (1x, cached, user overrides always take precedence)
+  const jdCriteria = await extractJdCriteria(jdText, ollamaModel, overrides);
 
-  // Step 3: Domain Gate
+  // Step 3 (Pass 1): Domain Gate + Strict Must-Have Evidence Gate (ignores job titles)
   const domainSurvivors: ExtractedResumeProfile[] = [];
   const droppedLog: DroppedCandidateLog[] = [...parseErrors];
 
@@ -1593,12 +2179,127 @@ export async function runCandidateTriageBatch(params: {
         detectedDomain: cvDomain,
         reason: gate.reason,
       });
-    } else {
-      domainSurvivors.push(profile);
+      continue;
     }
+
+    // Strict Must-Have Pass 1 gate: require work/project evidence (not just header dump or title)
+    if (jdCriteria.must_have_skills.length > 0) {
+      const workBodyLower = buildWorkBodyWithoutSkillsHeader(profile.rawText).toLowerCase();
+      const timelineSkillsSet = new Set<string>(
+        profile.career_timeline.flatMap((t) => t.skills_used.map((s) => s.toLowerCase()))
+      );
+      const headerSkillsSet = new Set<string>(profile.header_skills.map((s) => s.toLowerCase()));
+
+      const directWorkHits: string[] = [];
+      const primitiveHits: string[] = [];
+      const headerOnlyHits: string[] = [];
+      const missingMusts: string[] = [];
+
+      for (const skill of jdCriteria.must_have_skills) {
+        const ev = checkSkillEvidence(skill, profile, workBodyLower, timelineSkillsSet, headerSkillsSet);
+        if (ev.matchedInWork) {
+          directWorkHits.push(skill);
+        } else if (ev.viaPrimitive) {
+          primitiveHits.push(`${skill} (via ${ev.viaPrimitive})`);
+        } else if (ev.headerOnly) {
+          headerOnlyHits.push(skill);
+        } else {
+          missingMusts.push(skill);
+        }
+      }
+
+      if (directWorkHits.length === 0) {
+        if (primitiveHits.length > 0) {
+          const reason = `Related stack found (${primitiveHits.slice(0, 3).join(', ')}) without explicit must-have evidence in experience bullets — review before discarding`;
+          droppedLog.push({
+            filename: profile.filename,
+            candidateName: profile.name,
+            detectedDomain: cvDomain,
+            reason,
+          });
+          nearMisses.push({
+            filename: profile.filename,
+            candidateName: profile.name,
+            detectedDomain: cvDomain,
+            reason,
+          });
+          continue;
+        }
+        if (headerOnlyHits.length > 0) {
+          const reason = `Must-have skill(s) listed only in header without work/project evidence: ${headerOnlyHits.join(', ')}`;
+          droppedLog.push({
+            filename: profile.filename,
+            candidateName: profile.name,
+            detectedDomain: cvDomain,
+            reason,
+          });
+          nearMisses.push({
+            filename: profile.filename,
+            candidateName: profile.name,
+            detectedDomain: cvDomain,
+            reason,
+          });
+          continue;
+        }
+        if (profile.rawText.length < 180) {
+          const reason = `Low selectable text PDF — could not verify must-have skill(s): ${missingMusts.join(', ')}`;
+          droppedLog.push({
+            filename: profile.filename,
+            candidateName: profile.name,
+            detectedDomain: cvDomain,
+            reason,
+          });
+          nearMisses.push({
+            filename: profile.filename,
+            candidateName: profile.name,
+            detectedDomain: cvDomain,
+            reason,
+          });
+          continue;
+        }
+
+        droppedLog.push({
+          filename: profile.filename,
+          candidateName: profile.name,
+          detectedDomain: cvDomain,
+          reason: `Missing required must-have skill(s): ${missingMusts.join(', ')}`,
+        });
+        continue;
+      }
+    }
+
+    // Optional Strict Experience Gate (never hard-drops stale/old or un-dated CVs)
+    if (jdCriteria.strict_exp_gate && (jdCriteria.min_exp !== null || jdCriteria.max_exp !== null)) {
+      const lastYear = getResumeLastYear(profile);
+      const isStale = lastYear !== null && lastYear <= jdCriteria.recency_cutoff_year - 2;
+      const exp = profile.total_exp_years;
+      if (!isStale && exp !== null) {
+        const min = jdCriteria.min_exp ?? 0;
+        const max = jdCriteria.max_exp ?? 99;
+        const lowTol = jdCriteria.min_exp !== null ? min * 0.6 : 0;
+        const highTol = jdCriteria.max_exp !== null ? max * 1.4 : 99;
+        if (exp < lowTol || exp > highTol) {
+          const rangeLabel =
+            jdCriteria.min_exp !== null && jdCriteria.max_exp !== null
+              ? `${min}–${max}`
+              : jdCriteria.min_exp !== null
+                ? `${min}+`
+                : `up to ${max}`;
+          droppedLog.push({
+            filename: profile.filename,
+            candidateName: profile.name,
+            detectedDomain: cvDomain,
+            reason: `Experience (${exp} yrs) outside strict range (${rangeLabel} yrs)`,
+          });
+          continue;
+        }
+      }
+    }
+
+    domainSurvivors.push(profile);
   }
 
-  // Circuit breaker if 0 qualified matches after domain gate
+  // Circuit breaker if 0 qualified matches after Pass 1 gating
   if (domainSurvivors.length === 0) {
     const reasonCounts = new Map<string, number>();
     for (const d of droppedLog) {
@@ -1607,6 +2308,16 @@ export async function runCandidateTriageBatch(params: {
     const dropReasonBreakdown = Array.from(reasonCounts.entries())
       .map(([reason, count]) => ({ reason, count }))
       .sort((a, b) => b.count - a.count);
+
+    const fallbackNearMisses =
+      nearMisses.length > 0
+        ? nearMisses.slice(0, 8)
+        : droppedLog.slice(0, 2).map((d) => ({
+            filename: d.filename,
+            candidateName: d.candidateName,
+            detectedDomain: d.detectedDomain,
+            reason: d.reason,
+          }));
 
     return {
       engineUsed: ollamaModel ? 'ollama-local' : 'local-deterministic',
@@ -1629,12 +2340,7 @@ export async function runCandidateTriageBatch(params: {
       duplicateMerges: merges,
       droppedLog,
       dropReasonBreakdown,
-      nearMisses: droppedLog.slice(0, 2).map((d) => ({
-        filename: d.filename,
-        candidateName: d.candidateName,
-        detectedDomain: d.detectedDomain,
-        reason: d.reason,
-      })),
+      nearMisses: fallbackNearMisses,
       circuitBreaker: {
         zeroMatches: true,
         highVolumeCollapsed: false,
@@ -1648,13 +2354,16 @@ export async function runCandidateTriageBatch(params: {
     enrichSurvivorProfile(p, ollamaModel)
   );
 
-  // Step 4: Deterministic Anti-Stuffing, Hidden Gem & Scoring
+  // Step 4 (Pass 2): Deterministic Anti-Stuffing, Hidden Gem & Close-Match Scoring
   const evaluated = enrichedSurvivors.map((p) => scoreCandidateDeterministically(p, jdCriteria));
 
-  // Sort by score descending, then matched must-haves count
+  // Sort by score descending, then matched must-haves, then matched primary
   evaluated.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return b.matched_must_haves.length - a.matched_must_haves.length;
+    if (b.matched_must_haves.length !== a.matched_must_haves.length) {
+      return b.matched_must_haves.length - a.matched_must_haves.length;
+    }
+    return b.matched_primary.length - a.matched_primary.length;
   });
 
   evaluated.forEach((item, idx) => {
@@ -1704,7 +2413,7 @@ export async function runCandidateTriageBatch(params: {
     dropReasonBreakdown: Array.from(reasonCounts.entries())
       .map(([reason, count]) => ({ reason, count }))
       .sort((a, b) => b.count - a.count),
-    nearMisses: [],
+    nearMisses: nearMisses.slice(0, 8),
     circuitBreaker: {
       zeroMatches: false,
       highVolumeCollapsed: evaluated.length > 40,
@@ -1732,6 +2441,8 @@ export async function buildConsolidatedWorkbookBuffer(
     { header: 'Exp (Yrs)', key: 'exp', width: 11 },
     { header: 'Location', key: 'location', width: 18 },
     { header: 'Company / End-Client', key: 'company', width: 28 },
+    { header: 'Primary Matched', key: 'primaryMatched', width: 28 },
+    { header: 'Primary Missing', key: 'primaryMissing', width: 24 },
     { header: 'Why It Matches', key: 'why', width: 52 },
     { header: 'What to Check', key: 'check', width: 56 },
   ];
@@ -1763,6 +2474,8 @@ export async function buildConsolidatedWorkbookBuffer(
         exp: c.total_exp_years !== null ? c.total_exp_years : '—',
         location: c.location || '—',
         company: companyDisplay,
+        primaryMatched: (c.matched_primary || []).join(', ') || '—',
+        primaryMissing: (c.missing_primary || []).join(', ') || '—',
         why: c.why_it_matches,
         check: c.what_to_check.join(' | '),
       });
@@ -1790,7 +2503,11 @@ export async function buildConsolidatedWorkbookBuffer(
   };
   tab3.views = [{ state: 'frozen', ySplit: 1 }];
 
-  tab3.addRow({ col1: 'Target Domain', col2: result.jdCriteria.core_domain, col3: `Must-Haves: ${result.jdCriteria.must_have_skills.join(', ')}` });
+  tab3.addRow({
+    col1: 'Target Domain',
+    col2: result.jdCriteria.core_domain,
+    col3: `Must-Haves: ${result.jdCriteria.must_have_skills.join(', ') || 'Auto'} | Primary: ${(result.jdCriteria.primary_skills || []).join(', ') || '—'} | Secondary: ${result.jdCriteria.secondary_skills.join(', ') || '—'}`,
+  });
   tab3.addRow({ col1: 'Total Files Uploaded', col2: String(result.totalUploaded), col3: `Unique Profiles: ${result.uniqueProfilesCount}` });
   tab3.addRow({ col1: 'Qualified / Dropped', col2: `${result.qualifiedCount} Qualified`, col3: `${result.droppedCount} Dropped` });
   tab3.addRow({ col1: 'Score Bucket 100–80%', col2: String(result.distribution.bucket100_80), col3: 'Top Tier' });
@@ -1809,6 +2526,20 @@ export async function buildConsolidatedWorkbookBuffer(
         col1: m.candidateName,
         col2: `${m.keptFile} <- ${m.mergedFile}`,
         col3: m.reason,
+      });
+    }
+  }
+
+  tab3.addRow({ col1: '', col2: '', col3: '' });
+  tab3.addRow({ col1: '--- NEAR-MISSES TO REVIEW ---', col2: 'Candidate / File', col3: 'Review Note' }).font = { bold: true };
+  if (!result.nearMisses || result.nearMisses.length === 0) {
+    tab3.addRow({ col1: 'None', col2: 'No near-misses flagged', col3: '—' });
+  } else {
+    for (const nm of result.nearMisses) {
+      tab3.addRow({
+        col1: nm.detectedDomain,
+        col2: `${nm.candidateName} (${nm.filename})`,
+        col3: nm.reason,
       });
     }
   }

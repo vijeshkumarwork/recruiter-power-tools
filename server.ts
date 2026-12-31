@@ -19,6 +19,7 @@ import {
   streamBooleanExtractEvents,
 } from './server/booleanBrain.ts';
 import {
+  autoFillCriteriaFromJd,
   buildConsolidatedWorkbookBuffer,
   MAX_RESUMES_PER_BATCH,
   runCandidateTriageBatch,
@@ -431,6 +432,22 @@ ${promptText}
   }
 });
 
+app.post('/api/cv-match/autofill', (req: Request, res: Response) => {
+  const validated = validateJdInput(req.body?.jdText);
+  if (!validated.ok) {
+    res.status(400).json({ error: validated.message });
+    return;
+  }
+
+  try {
+    const data = autoFillCriteriaFromJd(validated.text);
+    res.json({ data });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to extract skill tiers from JD.';
+    res.status(500).json({ error: message });
+  }
+});
+
 app.post('/api/cv-match', (req: Request, res: Response) => {
   cvUpload.array('resumes', MAX_RESUMES_PER_BATCH)(req, res, async (uploadErr: unknown) => {
     if (uploadErr) {
@@ -459,6 +476,14 @@ app.post('/api/cv-match', (req: Request, res: Response) => {
     }
 
     const preferOllama = req.body?.preferOllama !== 'false';
+    const overrides = {
+      mustHaveSkills: typeof req.body?.mustHaveSkills === 'string' ? req.body.mustHaveSkills : undefined,
+      primarySkills: typeof req.body?.primarySkills === 'string' ? req.body.primarySkills : undefined,
+      secondarySkills: typeof req.body?.secondarySkills === 'string' ? req.body.secondarySkills : undefined,
+      minExp: typeof req.body?.minExp === 'string' ? req.body.minExp : undefined,
+      maxExp: typeof req.body?.maxExp === 'string' ? req.body.maxExp : undefined,
+      strictExpGate: req.body?.strictExpGate === 'true',
+    };
 
     try {
       const result = await runCandidateTriageBatch({
@@ -469,6 +494,7 @@ app.post('/api/cv-match', (req: Request, res: Response) => {
           buffer: f.buffer,
         })),
         preferOllama,
+        overrides,
       });
 
       res.json({ data: result });

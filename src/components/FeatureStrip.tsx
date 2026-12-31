@@ -1,4 +1,4 @@
-import { Code2, FileCheck2, FolderOpen, Mail, MessageSquare, Smartphone, Wand2, Workflow } from 'lucide-react';
+import { Code2, FileCheck2, FolderOpen, Layers, Mail, MessageSquare, Smartphone, Wand2, Workflow } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { FEATURE_ITEMS, type FeatureKey } from '../data/content';
 
@@ -66,6 +66,10 @@ const FEATURE_ICON_META: Record<FeatureKey, { icon: ReactNode; tone: string }> =
     icon: <Workflow className="w-[17px] h-[17px] stroke-[1.8]" aria-hidden="true" />,
     tone: 'bg-cyan-50 text-cyan-700',
   },
+  'vault-match': {
+    icon: <Layers className="w-[17px] h-[17px] stroke-[1.8]" aria-hidden="true" />,
+    tone: 'bg-indigo-50 text-indigo-700',
+  },
 };
 
 export function FeatureStrip({ onSelectFeature }: FeatureStripProps) {
@@ -81,7 +85,7 @@ export function FeatureStrip({ onSelectFeature }: FeatureStripProps) {
         <div className="h-px flex-1 bg-slate-200/80" aria-hidden="true" />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
         {FEATURE_ITEMS.map((item) => {
           const { icon, tone } = FEATURE_ICON_META[item.key];
           return (

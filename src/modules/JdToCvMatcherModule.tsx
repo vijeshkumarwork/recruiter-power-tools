@@ -60,6 +60,8 @@ interface EvaluatedCandidate {
   what_to_check: string[];
   matched_must_haves: string[];
   missing_must_haves: string[];
+  matched_primary?: string[];
+  missing_primary?: string[];
   matched_secondary: string[];
   badges: Array<'Hidden Gem' | 'Flagged' | 'Duplicates Merged' | '3rd-Party Payroll'>;
   is_hidden_gem: boolean;
@@ -72,11 +74,17 @@ interface TriageBatchResponse {
   jdCriteria: {
     core_domain: string;
     must_have_skills: string[];
+    primary_skills?: string[];
     secondary_skills: string[];
     min_exp: number | null;
     max_exp: number | null;
     location: string;
     recency_cutoff_year: number;
+    user_overrides?: {
+      must_have_skills: boolean;
+      primary_skills: boolean;
+      secondary_skills: boolean;
+    };
   };
   totalUploaded: number;
   uniqueProfilesCount: number;
@@ -118,8 +126,17 @@ interface TriageBatchResponse {
   processingMs: number;
 }
 
-const MAX_FILES = 50;
+const MAX_FILES = 100;
 const MATCHER_CACHE_KEY = 'rp_jd_cv_matcher_v1';
+
+function countParsedSkills(raw: string): number {
+  const seen = new Set<string>();
+  for (const part of raw.split(/[,;\n|]+/)) {
+    const clean = part.trim().toLowerCase();
+    if (clean.length >= 2) seen.add(clean);
+  }
+  return seen.size;
+}
 
 function isAcceptedResumeFile(file: File): boolean {
   const lower = file.name.toLowerCase();
@@ -301,11 +318,42 @@ function CandidateRowsTable({
                 </td>
 
                 {/* Column 3: Clarity Breakdown */}
-                <td className="py-4 pl-4 pr-4 space-y-2.5 text-[13px] leading-[1.55]">
+                <td className="py-4 pl-4 pr-4 space-y-2 text-[13px] leading-[1.55]">
                   <div>
                     <span className="font-bold text-[#131b2e]">Why It Matches: </span>
                     <span className="text-slate-700">{cand.why_it_matches}</span>
                   </div>
+
+                  {((cand.matched_must_haves?.length ?? 0) > 0 ||
+                    (cand.matched_primary?.length ?? 0) > 0 ||
+                    (cand.missing_must_haves?.length ?? 0) > 0) && (
+                    <div className="text-[12px] text-slate-600 space-y-0.5 border-l-2 border-slate-200 pl-2.5">
+                      {(cand.matched_must_haves?.length ?? 0) > 0 && (
+                        <p>
+                          <span className="font-semibold text-emerald-700">Must-Have:</span>{' '}
+                          {cand.matched_must_haves.join(', ')}
+                          {(cand.missing_must_haves?.length ?? 0) > 0 && (
+                            <span className="text-amber-700">
+                              {' '}
+                              · Missing: {cand.missing_must_haves.join(', ')}
+                            </span>
+                          )}
+                        </p>
+                      )}
+                      {(cand.matched_primary?.length ?? 0) > 0 && (
+                        <p>
+                          <span className="font-semibold text-[#1e4ab0]">Primary:</span>{' '}
+                          {cand.matched_primary?.join(', ')}
+                          {(cand.missing_primary?.length ?? 0) > 0 && (
+                            <span className="text-slate-500">
+                              {' '}
+                              · Gap: {cand.missing_primary?.join(', ')}
+                            </span>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   <div>
                     <span className="font-bold text-[#131b2e]">What to Check: </span>
@@ -343,6 +391,14 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
 
   const [jdText, setJdText] = useState('');
   const [recentJd] = useState(() => readRecentSimplifiedJdText());
+  const [mustHaveInput, setMustHaveInput] = useState('');
+  const [primaryInput, setPrimaryInput] = useState('');
+  const [secondaryInput, setSecondaryInput] = useState('');
+  const [minExpInput, setMinExpInput] = useState('');
+  const [maxExpInput, setMaxExpInput] = useState('');
+  const [strictExpGate, setStrictExpGate] = useState(false);
+  const [isAutoFilling, setIsAutoFilling] = useState(false);
+  const [autoFillNotice, setAutoFillNotice] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -356,6 +412,7 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
 
   const [result, setResult] = useState<TriageBatchResponse | null>(null);
   const [secondBatchOpen, setSecondBatchOpen] = useState(false);
+  const [nearMissesOpen, setNearMissesOpen] = useState(false);
 
   // Selection & Shortlist persistence
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
@@ -498,16 +555,79 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
 
   const handleClear = () => {
     setJdText('');
+    setMustHaveInput('');
+    setPrimaryInput('');
+    setSecondaryInput('');
+    setMinExpInput('');
+    setMaxExpInput('');
+    setStrictExpGate(false);
+    setAutoFillNotice(null);
     setFiles([]);
     setResult(null);
     setError(null);
     setSecondBatchOpen(false);
+    setNearMissesOpen(false);
     setSelectedKeys(new Set());
     setSavedFolderByKey({});
     try {
       sessionStorage.removeItem(MATCHER_CACHE_KEY);
     } catch {
       // Ignore cache error
+    }
+  };
+
+  const handleAutoFillFromJd = async () => {
+    if (jdText.trim().length < 30) {
+      setError('Paste at least 30 characters of a Job Description before auto-filling.');
+      return;
+    }
+
+    setIsAutoFilling(true);
+    setError(null);
+    setAutoFillNotice(null);
+
+    try {
+      const response = await fetch('/api/cv-match/autofill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jdText: jdText.trim() }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        data?: {
+          core_domain: string;
+          must_have_skills: string[];
+          primary_skills: string[];
+          secondary_skills: string[];
+          min_exp?: number | null;
+          max_exp?: number | null;
+        };
+        error?: string;
+      };
+
+      if (!response.ok || !payload.data) {
+        setError(payload.error || 'Could not extract skills from JD right now.');
+        return;
+      }
+
+      setMustHaveInput(payload.data.must_have_skills.join(', '));
+      setPrimaryInput(payload.data.primary_skills.join(', '));
+      setSecondaryInput(payload.data.secondary_skills.join(', '));
+      if (typeof payload.data.min_exp === 'number') setMinExpInput(String(payload.data.min_exp));
+      if (typeof payload.data.max_exp === 'number') setMaxExpInput(String(payload.data.max_exp));
+      const totalExtracted =
+        payload.data.must_have_skills.length +
+        payload.data.primary_skills.length +
+        payload.data.secondary_skills.length;
+      setAutoFillNotice(
+        totalExtracted > 0
+          ? `Filled ${payload.data.must_have_skills.length} Must-Have · ${payload.data.primary_skills.length} Primary · ${payload.data.secondary_skills.length} Secondary`
+          : 'No standard skills detected'
+      );
+    } catch {
+      setError('Network error while extracting skill tiers from JD.');
+    } finally {
+      setIsAutoFilling(false);
     }
   };
 
@@ -561,6 +681,12 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
       const formData = new FormData();
       formData.append('jdText', jdText.trim());
       formData.append('preferOllama', 'true');
+      if (mustHaveInput.trim()) formData.append('mustHaveSkills', mustHaveInput.trim());
+      if (primaryInput.trim()) formData.append('primarySkills', primaryInput.trim());
+      if (secondaryInput.trim()) formData.append('secondarySkills', secondaryInput.trim());
+      if (minExpInput.trim()) formData.append('minExp', minExpInput.trim());
+      if (maxExpInput.trim()) formData.append('maxExp', maxExpInput.trim());
+      if (strictExpGate) formData.append('strictExpGate', 'true');
       for (const file of files) {
         formData.append('resumes', file);
       }
@@ -936,16 +1062,13 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
             <h1 className="text-[20px] font-bold tracking-[-0.02em] text-[#131b2e]">
               JD to CV Matcher
             </h1>
-            <p className="mt-0.5 text-[13.5px] text-slate-500">
-              Paste a Job Description and drop up to 50 PDF/DOCX resumes for local deduplication, domain gating, and Top 25% triage.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleClear}
-              disabled={!jdText && files.length === 0 && !result}
+              disabled={!jdText && !mustHaveInput && !primaryInput && !secondaryInput && !minExpInput && !maxExpInput && files.length === 0 && !result}
               className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 px-3 py-2 text-[12.5px] font-medium text-slate-700 cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -963,7 +1086,7 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
               ) : (
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
               )}
-              <span>Export All Results to Consolidated Sheet (.xlsx)</span>
+              <span>Export All Results (.xlsx)</span>
             </button>
 
             <button
@@ -982,39 +1105,186 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* 1. JD Textarea */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="matcher-jd-textarea" className="text-[13px] font-bold text-[#131b2e]">
-                1. Job Description
-              </label>
-              {recentJd && jdText.trim() !== recentJd.trim() && (
+        {/* Pre-flight summary */}
+        <div className="flex flex-wrap items-center gap-2 border-y border-slate-100 py-2 text-[12px] text-slate-600">
+          <span className="tabular-nums">
+            <strong className="font-semibold text-[#131b2e]">
+              {countParsedSkills(mustHaveInput) || 'Auto'}
+            </strong>{' '}
+            Must-Have ·{' '}
+            <strong className="font-semibold text-[#131b2e]">
+              {countParsedSkills(primaryInput) || 'Auto'}
+            </strong>{' '}
+            Primary ·{' '}
+            <strong className="font-semibold text-[#131b2e]">
+              {countParsedSkills(secondaryInput) || 'Auto'}
+            </strong>{' '}
+            Secondary ·{' '}
+            <strong className="font-semibold text-[#131b2e]">{files.length}</strong> CV
+            {files.length === 1 ? '' : 's'} ready
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          {/* Left Column: 1. JD Textarea + 3 Optional Skill Override Boxes */}
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="matcher-jd-textarea" className="text-[13px] font-bold text-[#131b2e]">
+                  1. Job Description
+                </label>
+                {recentJd && jdText.trim() !== recentJd.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setJdText(recentJd)}
+                    className="text-[12px] font-semibold text-[#2859c5] hover:underline cursor-pointer"
+                  >
+                    Use recent JD from Simplified JD
+                  </button>
+                )}
+              </div>
+              <textarea
+                id="matcher-jd-textarea"
+                value={jdText}
+                onChange={(e) => setJdText(e.target.value)}
+                rows={7}
+                maxLength={18000}
+                placeholder="Paste the full client Job Description here..."
+                className="w-full rounded-[10px] border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[13.5px] leading-[1.55] text-[#131b2e] placeholder:text-slate-400 focus:border-[#2859c5] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2859c5]/15 resize-y min-h-[155px]"
+              />
+            </div>
+
+            {/* Optional Skill Tier Overrides */}
+            <div className="rounded-[10px] border border-slate-200/90 bg-slate-50/50 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[12.5px] font-bold text-[#131b2e]">Match Criteria</p>
                 <button
                   type="button"
-                  onClick={() => setJdText(recentJd)}
-                  className="text-[12px] font-semibold text-[#2859c5] hover:underline cursor-pointer"
+                  disabled={isAutoFilling || jdText.trim().length < 30}
+                  onClick={() => void handleAutoFillFromJd()}
+                  className="inline-flex items-center gap-1.5 rounded-[7px] border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 px-2.5 py-1.5 text-[12px] font-semibold text-[#2859c5] cursor-pointer whitespace-nowrap"
                 >
-                  Use recent JD from Simplified JD
+                  {isAutoFilling ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{isAutoFilling ? 'Extracting…' : 'Auto-fill from JD'}</span>
                 </button>
+              </div>
+
+              <div className="space-y-2.5">
+                <div>
+                  <label
+                    htmlFor="matcher-must-have"
+                    className="block text-[12px] font-semibold text-[#131b2e] mb-1"
+                  >
+                    Must-Have Skills
+                  </label>
+                  <input
+                    id="matcher-must-have"
+                    type="text"
+                    value={mustHaveInput}
+                    onChange={(e) => setMustHaveInput(e.target.value)}
+                    placeholder="Java, Spring Boot"
+                    className="w-full rounded-[8px] border border-slate-200 bg-white px-3 py-2 text-[13px] text-[#131b2e] placeholder:text-slate-400 focus:border-[#2859c5] focus:outline-none focus:ring-2 focus:ring-[#2859c5]/15"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="matcher-primary-skills"
+                    className="block text-[12px] font-semibold text-[#131b2e] mb-1"
+                  >
+                    Primary Skills
+                  </label>
+                  <input
+                    id="matcher-primary-skills"
+                    type="text"
+                    value={primaryInput}
+                    onChange={(e) => setPrimaryInput(e.target.value)}
+                    placeholder="Microservices, Kafka, PostgreSQL, REST APIs"
+                    className="w-full rounded-[8px] border border-slate-200 bg-white px-3 py-2 text-[13px] text-[#131b2e] placeholder:text-slate-400 focus:border-[#2859c5] focus:outline-none focus:ring-2 focus:ring-[#2859c5]/15"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="matcher-secondary-skills"
+                    className="block text-[12px] font-semibold text-[#131b2e] mb-1"
+                  >
+                    Secondary Skills
+                  </label>
+                  <input
+                    id="matcher-secondary-skills"
+                    type="text"
+                    value={secondaryInput}
+                    onChange={(e) => setSecondaryInput(e.target.value)}
+                    placeholder="AWS, Docker, Kubernetes"
+                    className="w-full rounded-[8px] border border-slate-200 bg-white px-3 py-2 text-[13px] text-[#131b2e] placeholder:text-slate-400 focus:border-[#2859c5] focus:outline-none focus:ring-2 focus:ring-[#2859c5]/15"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5 items-end pt-0.5">
+                  <div>
+                    <label
+                      htmlFor="matcher-min-exp"
+                      className="block text-[12px] font-semibold text-[#131b2e] mb-1"
+                    >
+                      Min Exp (yrs)
+                    </label>
+                    <input
+                      id="matcher-min-exp"
+                      type="number"
+                      min={0}
+                      max={40}
+                      value={minExpInput}
+                      onChange={(e) => setMinExpInput(e.target.value)}
+                      placeholder="5"
+                      className="w-full rounded-[8px] border border-slate-200 bg-white px-3 py-2 text-[13px] text-[#131b2e] placeholder:text-slate-400 tabular-nums focus:border-[#2859c5] focus:outline-none focus:ring-2 focus:ring-[#2859c5]/15"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="matcher-max-exp"
+                      className="block text-[12px] font-semibold text-[#131b2e] mb-1"
+                    >
+                      Max Exp (yrs)
+                    </label>
+                    <input
+                      id="matcher-max-exp"
+                      type="number"
+                      min={0}
+                      max={45}
+                      value={maxExpInput}
+                      onChange={(e) => setMaxExpInput(e.target.value)}
+                      placeholder="8"
+                      className="w-full rounded-[8px] border border-slate-200 bg-white px-3 py-2 text-[13px] text-[#131b2e] placeholder:text-slate-400 tabular-nums focus:border-[#2859c5] focus:outline-none focus:ring-2 focus:ring-[#2859c5]/15"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 h-[38px] px-2.5 rounded-[8px] border border-slate-200 bg-white text-[12px] font-medium text-[#131b2e] cursor-pointer select-none whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={strictExpGate}
+                      onChange={(e) => setStrictExpGate(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#2859c5] cursor-pointer"
+                    />
+                    <span>Strict Exp</span>
+                  </label>
+                </div>
+              </div>
+
+              {autoFillNotice && (
+                <p className="text-[11.5px] font-medium text-emerald-700">{autoFillNotice}</p>
               )}
             </div>
-            <textarea
-              id="matcher-jd-textarea"
-              value={jdText}
-              onChange={(e) => setJdText(e.target.value)}
-              rows={8}
-              maxLength={18000}
-              placeholder="Paste the full client Job Description here..."
-              className="w-full rounded-[10px] border border-slate-200 bg-slate-50/70 px-3.5 py-3 text-[13.5px] leading-[1.55] text-[#131b2e] placeholder:text-slate-400 focus:border-[#2859c5] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2859c5]/15 resize-y min-h-[195px]"
-            />
           </div>
 
-          {/* 2. Drag-and-drop PDF/DOCX zone */}
+          {/* Right Column: 2. Drag-and-drop PDF/DOCX zone */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[13px] font-bold text-[#131b2e]">
-                2. Candidate Resumes (Up to 50 PDF / DOCX)
+                2. Candidate Resumes (Up to {MAX_FILES} PDF / DOCX)
               </span>
               <span className="text-[12px] font-medium text-slate-500 tabular-nums">
                 {files.length} / {MAX_FILES} selected
@@ -1029,7 +1299,7 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
               onDragLeave={() => setIsDragging(false)}
               onDrop={handleDrop}
               onClick={() => fileInputRef.current?.click()}
-              className={`rounded-[10px] border-2 border-dashed p-5 min-h-[195px] flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
+              className={`rounded-[10px] border-2 border-dashed p-5 min-h-[340px] flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
                 isDragging
                   ? 'border-[#2859c5] bg-[#f4f8ff]'
                   : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 hover:bg-slate-50'
@@ -1048,15 +1318,12 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
               />
               <UploadCloud className="w-7 h-7 text-[#2859c5] mb-2" aria-hidden="true" />
               <p className="text-[13.5px] font-semibold text-[#131b2e]">
-                Drag &amp; drop PDF or DOCX resumes here, or click to browse
-              </p>
-              <p className="mt-1 text-[12px] text-slate-500">
-                Duplicate files sharing phone, email, or name + company merge silently
+                Drop PDF or DOCX resumes, or click to browse
               </p>
             </div>
 
             {files.length > 0 && (
-              <div className="max-h-[112px] overflow-y-auto flex flex-wrap gap-1.5 pt-1">
+              <div className="max-h-[124px] overflow-y-auto flex flex-wrap gap-1.5 pt-1">
                 {files.map((file, idx) => (
                   <span
                     key={`${file.name}-${idx}`}
@@ -1120,6 +1387,32 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
                     : ''}
                   {` · ${result.droppedCount} dropped at gate`}
                 </p>
+                {(result.jdCriteria.must_have_skills.length > 0 ||
+                  (result.jdCriteria.primary_skills?.length ?? 0) > 0 ||
+                  result.jdCriteria.secondary_skills.length > 0) && (
+                  <p className="text-[11.5px] text-slate-500 mt-1">
+                    {result.jdCriteria.must_have_skills.length > 0 && (
+                      <>
+                        <span className="font-semibold text-slate-700">Must-Have:</span>{' '}
+                        {result.jdCriteria.must_have_skills.join(', ')}
+                      </>
+                    )}
+                    {(result.jdCriteria.primary_skills?.length ?? 0) > 0 && (
+                      <>
+                        {result.jdCriteria.must_have_skills.length > 0 ? ' · ' : ''}
+                        <span className="font-semibold text-slate-700">Primary:</span>{' '}
+                        {result.jdCriteria.primary_skills?.join(', ')}
+                      </>
+                    )}
+                    {result.jdCriteria.secondary_skills.length > 0 && (
+                      <>
+                        {' · '}
+                        <span className="font-semibold text-slate-700">Secondary:</span>{' '}
+                        {result.jdCriteria.secondary_skills.join(', ')}
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1208,7 +1501,7 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
                     Export all results to a consolidated spreadsheet?
                   </p>
                   <p className="text-[12.5px] text-slate-600">
-                    Includes columns: Rank, Name, Phone, Email, Match %, Exp (Yrs), Location, Company / End-Client, Why It Matches, and What to Check.
+                    Includes columns: Rank, Name, Phone, Email, Match %, Exp (Yrs), Location, Company / End-Client, Primary Matched, Primary Missing, Why It Matches, and What to Check.
                   </p>
                 </div>
                 <button
@@ -1313,6 +1606,46 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
                         onToggleMany={handleToggleMany}
                         onDownloadOne={handleDownloadOne}
                       />
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* 4. Near-Misses Review Drawer (borderline / related-stack / header-only / low-text PDFs) */}
+              {result.nearMisses.length > 0 && (
+                <section className="rounded-[14px] border border-amber-200/90 bg-amber-50/40 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setNearMissesOpen((v) => !v)}
+                    aria-expanded={nearMissesOpen}
+                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-amber-50/70 transition-colors cursor-pointer"
+                  >
+                    <div>
+                      <span className="text-[14.5px] font-bold text-[#131b2e]">
+                        Near-Misses to Review ({result.nearMisses.length})
+                      </span>
+                    </div>
+                    {nearMissesOpen ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {nearMissesOpen && (
+                    <div className="border-t border-amber-200/70 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {result.nearMisses.map((nm, idx) => (
+                        <div
+                          key={`${nm.filename}-${idx}`}
+                          className="rounded-[10px] border border-amber-200/80 bg-white p-3.5 space-y-1"
+                        >
+                          <p className="text-[13.5px] font-bold text-[#131b2e]">{nm.candidateName}</p>
+                          <p className="text-[12px] text-slate-500">
+                            {nm.detectedDomain} · {nm.filename}
+                          </p>
+                          <p className="text-[12.5px] text-slate-700">{nm.reason}</p>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </section>

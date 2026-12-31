@@ -9,7 +9,8 @@ export type FeatureKey =
   | 'mobile-contacts-sync'
   | 'email-outreach'
   | 'storage'
-  | 'talentflow-ats';
+  | 'talentflow-ats'
+  | 'vault-match';
 
 export interface NavItem {
   key: NavKey;
@@ -251,6 +252,19 @@ export const FEATURE_ITEMS: FeatureItem[] = [
       '2-way Google Sheet tracker sync, JD Library, Activity Log & CSV exports',
     ],
     metricLabel: 'Automated resume fitment check to auto reply',
+  },
+  {
+    key: 'vault-match',
+    title: 'Vault Match',
+    subtitle: '(Multiple JDs to Ready Resumes)',
+    description:
+      'Preview the reversed RAG workflow where multiple incoming JDs search your living resume pool, verify freshness and fit, and circulate ranked updates back to you.',
+    bullets: [
+      'Full lifecycle blueprint: Create, Establish, Mature, Die, and Loop back',
+      'Hybrid RAG retrieval combining hard filters, exact keywords, and semantic search',
+      'Interactive stage walkthrough and node inspector ready for approval before build',
+    ],
+    metricLabel: 'Design preview · JD-to-Vault RAG loop',
   },
 ];
 
