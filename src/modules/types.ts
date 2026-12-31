@@ -5,6 +5,7 @@ export type ModuleId = 'home' | FeatureKey;
 
 export interface ModuleViewProps {
   username: string;
+  isAdmin?: boolean;
   onNavigateModule: (id: ModuleId) => void;
 }
 

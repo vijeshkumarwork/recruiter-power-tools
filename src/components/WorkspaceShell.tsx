@@ -384,6 +384,7 @@ export function WorkspaceShell({
           ) : (
             <ActiveModuleComponent
               username={username}
+              isAdmin={isAdmin}
               onNavigateModule={handleSelectView}
             />
           )}

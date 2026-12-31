@@ -262,7 +262,8 @@ function makeStackSignature(jdText: string, briefMarkdown: string): string {
   return `${jdText.trim()}::${briefMarkdown.trim()}`;
 }
 
-export function SimplifiedJdModule(_props: ModuleViewProps) {
+export function SimplifiedJdModule(props: ModuleViewProps) {
+  const isAdmin = Boolean(props.isAdmin);
   const [jdInput, setJdInput] = useState('');
   const [rawOutput, setRawOutput] = useState('');
   const [lastGeneratedJd, setLastGeneratedJd] = useState('');
@@ -767,7 +768,7 @@ export function SimplifiedJdModule(_props: ModuleViewProps) {
       setError('Please sign in with a verified account to download PDFs.');
       return;
     }
-    if (pdfUsage && pdfUsage.remaining <= 0) {
+    if (!isAdmin && pdfUsage && pdfUsage.remaining <= 0) {
       setError(
         `Monthly PDF download limit reached (${MAX_PDF_DOWNLOADS_PER_MONTH}/${MAX_PDF_DOWNLOADS_PER_MONTH} used for ${pdfUsage.monthKey}). Resets next month.`
       );
@@ -784,13 +785,17 @@ export function SimplifiedJdModule(_props: ModuleViewProps) {
         dateLabel: params.dateLabel,
       });
 
-      const nextUsage = await consumeMonthlyPdfDownload(authUid);
-      setPdfUsage(nextUsage);
-      triggerPreparedPdfDownload(prepared.doc, prepared.downloadName);
-
-      setNotice(
-        `Downloaded "${prepared.downloadName}" · ${nextUsage.remaining} of ${nextUsage.limit} monthly PDF downloads remaining.`
-      );
+      if (isAdmin) {
+        triggerPreparedPdfDownload(prepared.doc, prepared.downloadName);
+        setNotice(`Downloaded "${prepared.downloadName}".`);
+      } else {
+        const nextUsage = await consumeMonthlyPdfDownload(authUid);
+        setPdfUsage(nextUsage);
+        triggerPreparedPdfDownload(prepared.doc, prepared.downloadName);
+        setNotice(
+          `Downloaded "${prepared.downloadName}" · ${nextUsage.remaining} of ${nextUsage.limit} monthly PDF downloads remaining.`
+        );
+      }
     } catch (err) {
       setError(toFriendlyActionError(err, 'Could not download PDF right now.'));
     } finally {

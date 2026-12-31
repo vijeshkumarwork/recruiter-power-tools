@@ -474,7 +474,17 @@ export function canStartPacedSend(params: {
   quietHoursActive: boolean;
   quietHoursOverride: boolean;
   batchCooldownRemainingSec: number;
+  isAdmin?: boolean;
 }): { allowed: boolean; reason?: string } {
+  if (params.checkedValidCount <= 0) {
+    return {
+      allowed: false,
+      reason: 'Select at least 1 valid WhatsApp candidate in the checklist.',
+    };
+  }
+  if (params.isAdmin) {
+    return { allowed: true };
+  }
   if (params.moduleLocked) {
     return {
       allowed: false,
@@ -491,12 +501,6 @@ export function canStartPacedSend(params: {
     return {
       allowed: false,
       reason: 'Open WhatsApp Web Login and confirm you are signed in first.',
-    };
-  }
-  if (params.checkedValidCount <= 0) {
-    return {
-      allowed: false,
-      reason: 'Select at least 1 valid WhatsApp candidate in the checklist.',
     };
   }
   const safeCap = clampDailyCap(params.dailyCap);

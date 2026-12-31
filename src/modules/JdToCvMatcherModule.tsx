@@ -129,15 +129,6 @@ interface TriageBatchResponse {
 const MAX_FILES = 100;
 const MATCHER_CACHE_KEY = 'rp_jd_cv_matcher_v1';
 
-function countParsedSkills(raw: string): number {
-  const seen = new Set<string>();
-  for (const part of raw.split(/[,;\n|]+/)) {
-    const clean = part.trim().toLowerCase();
-    if (clean.length >= 2) seen.add(clean);
-  }
-  return seen.size;
-}
-
 function isAcceptedResumeFile(file: File): boolean {
   const lower = file.name.toLowerCase();
   return lower.endsWith('.pdf') || lower.endsWith('.docx');
@@ -1103,26 +1094,6 @@ export function JdToCvMatcherModule(props: Partial<ModuleViewProps>) {
               <span>{isMatching ? 'Evaluating Batch…' : 'Match Candidates'}</span>
             </button>
           </div>
-        </div>
-
-        {/* Pre-flight summary */}
-        <div className="flex flex-wrap items-center gap-2 border-y border-slate-100 py-2 text-[12px] text-slate-600">
-          <span className="tabular-nums">
-            <strong className="font-semibold text-[#131b2e]">
-              {countParsedSkills(mustHaveInput) || 'Auto'}
-            </strong>{' '}
-            Must-Have ·{' '}
-            <strong className="font-semibold text-[#131b2e]">
-              {countParsedSkills(primaryInput) || 'Auto'}
-            </strong>{' '}
-            Primary ·{' '}
-            <strong className="font-semibold text-[#131b2e]">
-              {countParsedSkills(secondaryInput) || 'Auto'}
-            </strong>{' '}
-            Secondary ·{' '}
-            <strong className="font-semibold text-[#131b2e]">{files.length}</strong> CV
-            {files.length === 1 ? '' : 's'} ready
-          </span>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">

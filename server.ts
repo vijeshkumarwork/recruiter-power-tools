@@ -731,19 +731,30 @@ app.get('/api/whatsapp-outreach/cloud-templates', async (req: Request, res: Resp
 
 app.post('/api/whatsapp-outreach/cloud-send-one', async (req: Request, res: Response) => {
   const clientIp = req.ip || 'unknown';
-  if (!checkRateLimit(clientIp)) {
+  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!authResult.ok) {
+    if (!checkRateLimit(clientIp)) {
+      res.status(429).json({
+        error: 'Rate limit exceeded for Official WhatsApp API sends. Please wait a moment and try again.',
+      });
+      return;
+    }
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+  const idToken = (req.headers.authorization || '').slice('Bearer '.length).trim();
+  const isOwnerAdmin = await isAuthorizedForOwnerServerRelays({
+    uid: authResult.uid,
+    email: authResult.email,
+    idToken,
+  });
+
+  if (!isOwnerAdmin && !checkRateLimit(clientIp)) {
     res.status(429).json({
       error: 'Rate limit exceeded for Official WhatsApp API sends. Please wait a moment and try again.',
     });
     return;
   }
-
-  const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
-  if (!authResult.ok) {
-    res.status(authResult.status).json({ error: authResult.error });
-    return;
-  }
-  const idToken = (req.headers.authorization || '').slice('Bearer '.length).trim();
 
   const resolved = await resolveWhatsAppCloudConfigForUid({
     uid: authResult.uid,
@@ -796,7 +807,8 @@ app.post('/api/whatsapp-outreach/cloud-send-one', async (req: Request, res: Resp
       textBody,
     },
     fetch,
-    resolved.config
+    resolved.config,
+    { bypassCompliance: isOwnerAdmin }
   );
 
   if (!result.ok) {
@@ -971,15 +983,14 @@ app.delete('/api/email-outreach/link-smtp', async (req: Request, res: Response) 
 
 app.post('/api/email-outreach/send-one', async (req: Request, res: Response) => {
   const clientIp = req.ip || 'unknown';
-  if (!checkRateLimit(clientIp)) {
-    res.status(429).json({
-      error: 'Rate limit exceeded for relay sends. Please wait a moment and try again.',
-    });
-    return;
-  }
-
   const authResult = await verifyFirebaseBearerToken(req.headers.authorization);
   if (!authResult.ok) {
+    if (!checkRateLimit(clientIp)) {
+      res.status(429).json({
+        error: 'Rate limit exceeded for relay sends. Please wait a moment and try again.',
+      });
+      return;
+    }
     res.status(authResult.status).json({ error: authResult.error });
     return;
   }
@@ -988,6 +999,12 @@ app.post('/api/email-outreach/send-one', async (req: Request, res: Response) => 
   const relayAuthorized = await isAuthorizedForOwnerServerRelays(
     { uid: authResult.uid, email: authResult.email, idToken }
   );
+  if (!relayAuthorized && !checkRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Rate limit exceeded for relay sends. Please wait a moment and try again.',
+    });
+    return;
+  }
   const smtpSessionToken =
     typeof req.headers['x-smtp-session'] === 'string'
       ? req.headers['x-smtp-session']

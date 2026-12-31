@@ -1052,7 +1052,8 @@ export async function fetchWhatsAppCloudTemplates(
 export async function sendWhatsAppCloudMessage(
   input: WhatsAppCloudSendInput,
   fetchImpl: typeof fetch = fetch,
-  configOverride?: WhatsAppCloudRuntimeConfig
+  configOverride?: WhatsAppCloudRuntimeConfig,
+  options?: { bypassCompliance?: boolean }
 ): Promise<
   | { ok: true; messageId: string; toPhone: string }
   | { ok: false; status: number; error: string }
@@ -1074,22 +1075,25 @@ export async function sendWhatsAppCloudMessage(
   }
 
   // Enforce content compliance guardrails on text content before touching Meta Graph API
-  const textToAudit =
-    input.messageType === 'text'
-      ? input.textBody || ''
-      : (input.template?.bodyParams || []).join(' ');
-
-  if (textToAudit.trim()) {
-    const compliance =
+  // (skipped only when the server explicitly verifies the caller as workspace Admin)
+  if (!options?.bypassCompliance) {
+    const textToAudit =
       input.messageType === 'text'
-        ? checkMessageCompliance(textToAudit)
-        : checkTemplateParamsCompliance(textToAudit);
-    if (!compliance.approved) {
-      return {
-        ok: false,
-        status: 400,
-        error: compliance.violations[0] || 'Message blocked by content compliance check.',
-      };
+        ? input.textBody || ''
+        : (input.template?.bodyParams || []).join(' ');
+
+    if (textToAudit.trim()) {
+      const compliance =
+        input.messageType === 'text'
+          ? checkMessageCompliance(textToAudit)
+          : checkTemplateParamsCompliance(textToAudit);
+      if (!compliance.approved) {
+        return {
+          ok: false,
+          status: 400,
+          error: compliance.violations[0] || 'Message blocked by content compliance check.',
+        };
+      }
     }
   }
 

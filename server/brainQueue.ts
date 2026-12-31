@@ -12,6 +12,7 @@ import type {
 import {
   buildLocalJdSelfLog,
   evaluateOneCandidateAgainstJds,
+  getBrainEfficiencyMode,
   getBrainStatus,
   type BrainEvaluateOptions,
   type BrainJdInput,
@@ -82,8 +83,10 @@ async function runJobLoop(job: InternalQueueJob): Promise<void> {
       nextIndex += 1;
       const cand = candidates[idx];
 
+      let cloudCallsMade = 1;
       try {
         const out = await evaluateOneCandidateAgainstJds(cand, jds, jdLogs, options, nowIso);
+        cloudCallsMade = typeof out.cloudCallsMade === 'number' ? out.cloudCallsMade : 1;
         job.rows.push(...out.rows);
         p.alerts.push(...out.alerts);
         if (p.alerts.length > 120) p.alerts.length = 120;
@@ -120,12 +123,15 @@ async function runJobLoop(job: InternalQueueJob): Promise<void> {
       p.etaMs = remaining > 0 ? Math.round(remaining / Math.max(0.0001, rate)) : 0;
       p.updatedAt = new Date().toISOString();
 
-      // Gentle pacing when cloud LLMs are active so Groq free tier (~10 RPM) doesn't burst 429s
+      // Gentle pacing when cloud LLMs are actually called so Groq free tier (~10 RPM) doesn't burst 429s.
+      // In optimized mode, cached or Stage-1 local-dropped candidates skip the 350ms wait.
       const cloudStatus = getBrainStatus();
-      if (cloudStatus.groqConfigured || cloudStatus.openrouterConfigured) {
+      const useCloud = cloudStatus.groqConfigured || cloudStatus.openrouterConfigured;
+      const isClassic = getBrainEfficiencyMode() === 'classic';
+      if (useCloud && (isClassic || cloudCallsMade > 0)) {
         await sleep(350);
       } else {
-        await sleep(5);
+        await sleep(isClassic ? 5 : 10);
       }
     }
   };
@@ -193,7 +199,9 @@ export function enqueueBrainJob(
   for (const c of rawCandidates) {
     if (!c || typeof c.text !== 'string' || c.text.trim().length < 15) continue;
     // Content-hash dedupe inside queue so duplicate resumes never burn LLM quota
-    const hash = crypto.createHash('sha256').update(c.text.trim().slice(0, 4000)).digest('hex');
+    const hashInput =
+      getBrainEfficiencyMode() === 'classic' ? c.text.trim().slice(0, 4000) : c.text.trim();
+    const hash = crypto.createHash('sha256').update(hashInput).digest('hex');
     if (seenHashes.has(hash)) continue;
     seenHashes.add(hash);
     candidates.push(c);

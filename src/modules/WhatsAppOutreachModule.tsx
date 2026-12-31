@@ -171,6 +171,7 @@ function formatClockSeconds(totalSec: number): string {
 }
 
 export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
+  const isAdmin = Boolean(props.isAdmin);
   // Read sessionStorage synchronously so mount persistence effects never overwrite saved/handed-off contacts
   const [initialContacts] = useState(() => readStoredWhatsAppContacts());
   const [initialHandoffPaste] = useState(() => consumeWhatsAppHandoffPaste());
@@ -207,7 +208,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
   const [dailyQuota, setDailyQuota] = useState<DailyQuotaState>(() => readStoredDailyQuota());
   const [dailyCap, setDailyCap] = useState<number>(DAILY_CAP_DEFAULT);
   const [quietHoursActive, setQuietHoursActive] = useState<boolean>(() => isQuietHours());
-  const [quietHoursOverride, setQuietHoursOverride] = useState(false);
+  const [quietHoursOverride, setQuietHoursOverride] = useState<boolean>(() => isAdmin);
 
   const [sessionActive, setSessionActive] = useState(false);
   const [sessionQueueIds, setSessionQueueIds] = useState<string[]>([]);
@@ -383,7 +384,14 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
     return () => window.clearInterval(timer);
   }, [perSendCooldownSec, batchCooldownSec]);
 
-  const moduleLocked = severeStrikes >= MAX_COMPLIANCE_STRIKES;
+  const moduleLocked = !isAdmin && severeStrikes >= MAX_COMPLIANCE_STRIKES;
+
+  // Ensure a previously stored strike count on an admin browser never locks out the admin
+  useEffect(() => {
+    if (isAdmin && severeStrikes > 0) {
+      setSevereStrikes(0);
+    }
+  }, [isAdmin, severeStrikes]);
 
   const checkedValidContacts = useMemo(
     () =>
@@ -403,10 +411,12 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
         sentToday: dailyQuota.sentCount,
         dailyCap,
         quietHoursActive,
-        quietHoursOverride,
-        batchCooldownRemainingSec: batchCooldownSec,
+        quietHoursOverride: isAdmin || quietHoursOverride,
+        batchCooldownRemainingSec: isAdmin ? 0 : batchCooldownSec,
+        isAdmin,
       }),
     [
+      isAdmin,
       moduleLocked,
       autoCompliance.approved,
       checkedValidContacts.length,
@@ -564,7 +574,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
     }
     setAutoCompliance(latestCheck);
 
-    if (!latestCheck.approved) {
+    if (!isAdmin && !latestCheck.approved) {
       if (latestCheck.severity === 'severe') {
         setSevereStrikes((prev) => prev + 1);
       }
@@ -577,8 +587,12 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
       return;
     }
 
-    const remainingDaily = clampDailyCap(dailyCap) - dailyQuota.sentCount;
-    const queue = checkedValidContacts.slice(0, Math.min(remainingDaily, BATCH_CAP));
+    const remainingDaily = isAdmin
+      ? checkedValidContacts.length
+      : clampDailyCap(dailyCap) - dailyQuota.sentCount;
+    const queue = isAdmin
+      ? checkedValidContacts.slice()
+      : checkedValidContacts.slice(0, Math.min(remainingDaily, BATCH_CAP));
     if (queue.length === 0) {
       setErrorMessage('No eligible candidates left for today.');
       return;
@@ -598,7 +612,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
   };
 
   const handleOpenCurrentInWhatsApp = () => {
-    if (!activeCandidate || !activeDeepLink || perSendCooldownSec > 0 || batchCooldownSec > 0) {
+    if (!activeCandidate || !activeDeepLink || (!isAdmin && (perSendCooldownSec > 0 || batchCooldownSec > 0))) {
       return;
     }
 
@@ -627,10 +641,10 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
     const nextCursor = sessionCursor + 1;
     setSessionCursor(nextCursor);
 
-    if (nextCursor >= sessionQueueIds.length || nextDailyCount >= clampDailyCap(dailyCap)) {
+    if (nextCursor >= sessionQueueIds.length || (!isAdmin && nextDailyCount >= clampDailyCap(dailyCap))) {
       setSessionActive(false);
       setPerSendCooldownSec(0);
-      if (nextBatchCount >= BATCH_CAP) {
+      if (!isAdmin && nextBatchCount >= BATCH_CAP) {
         setBatchCooldownSec(Math.round(BATCH_COOLDOWN_MS / 1000));
         setStatusMessage(`Batch of ${BATCH_CAP} done. 10-minute break started.`);
       } else {
@@ -639,11 +653,17 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
       return;
     }
 
-    if (nextBatchCount >= BATCH_CAP) {
+    if (!isAdmin && nextBatchCount >= BATCH_CAP) {
       setSessionActive(false);
       setPerSendCooldownSec(0);
       setBatchCooldownSec(Math.round(BATCH_COOLDOWN_MS / 1000));
       setStatusMessage(`Batch cap (${BATCH_CAP}) reached. 10-minute safety pause started.`);
+      return;
+    }
+
+    if (isAdmin) {
+      setPerSendCooldownSec(0);
+      setStatusMessage(`Opened chat for ${activeCandidate.name}. Ready for next.`);
       return;
     }
 
@@ -755,7 +775,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
   ]);
 
   const officialApiSendReady = useMemo(() => {
-    if (moduleLocked) return { allowed: false, reason: 'Locked after repeated policy violations.' };
+    if (!isAdmin && moduleLocked) return { allowed: false, reason: 'Locked after repeated policy violations.' };
     if (!cloudStatus?.configured) {
       return {
         allowed: false,
@@ -768,17 +788,18 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
     if (!officialPayloadCheck.ok) {
       return { allowed: false, reason: officialPayloadCheck.error };
     }
-    if (!autoCompliance.approved) {
+    if (!isAdmin && !autoCompliance.approved) {
       return {
         allowed: false,
         reason: autoCompliance.violations[0] || 'Fix red-flag message alert first.',
       };
     }
-    if (quietHoursActive && !quietHoursOverride) {
+    if (!isAdmin && quietHoursActive && !quietHoursOverride) {
       return { allowed: false, reason: 'Quiet Hours active (9 PM – 8:30 AM).' };
     }
     return { allowed: true };
   }, [
+    isAdmin,
     moduleLocked,
     cloudStatus?.configured,
     checkedValidContacts.length,
@@ -883,7 +904,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
         ? checkTemplateParamsCompliance(templateComplianceText)
         : checkMessageCompliance(messageDraft);
     setAutoCompliance(latestCheck);
-    if (!latestCheck.approved) {
+    if (!isAdmin && !latestCheck.approved) {
       if (latestCheck.severity === 'severe') setSevereStrikes((prev) => prev + 1);
       setErrorMessage(latestCheck.violations[0] || 'Fix red-flag message alert first.');
       return;
@@ -1467,7 +1488,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
 
           {/* STEP 3: Pre-Send Bar (Open WhatsApp Web right before Send + Kill Switch) */}
           <section className="rounded-[12px] border border-slate-200/90 bg-white p-4 space-y-3">
-            {quietHoursActive && (
+            {!isAdmin && quietHoursActive && (
               <div className="rounded-[8px] border border-amber-200 bg-amber-50 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-amber-900">
                 <div className="flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 shrink-0 text-amber-700" aria-hidden="true" />
@@ -1485,7 +1506,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
               </div>
             )}
 
-            {batchCooldownSec > 0 && (
+            {!isAdmin && batchCooldownSec > 0 && (
               <div className="rounded-[8px] border border-amber-200 bg-amber-50 px-3.5 py-2 text-[12.5px] font-semibold text-amber-900 flex items-center gap-2 tabular-nums">
                 <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>Safety pause (15/15 sent): {formatClockSeconds(batchCooldownSec)} remaining.</span>
@@ -1494,22 +1515,30 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3 text-[12px] text-slate-500 tabular-nums">
-                <span>
-                  Today: <strong className="text-[#131b2e]">{dailyQuota.sentCount}/{clampDailyCap(dailyCap)}</strong>
-                </span>
-                <span>·</span>
-                <span>Batch: {batchSentCount}/{BATCH_CAP}</span>
-                <label className="inline-flex items-center gap-1">
-                  <span>· Cap:</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={DAILY_CAP_HARD_MAX}
-                    value={dailyCap}
-                    onChange={(e) => setDailyCap(clampDailyCap(Number(e.target.value)))}
-                    className="w-12 rounded-[6px] border border-slate-200 px-1.5 py-0.5 text-[12px] font-semibold text-[#131b2e]"
-                  />
-                </label>
+                {isAdmin ? (
+                  <span>
+                    Sent today: <strong className="text-[#131b2e]">{dailyQuota.sentCount}</strong>
+                  </span>
+                ) : (
+                  <>
+                    <span>
+                      Today: <strong className="text-[#131b2e]">{dailyQuota.sentCount}/{clampDailyCap(dailyCap)}</strong>
+                    </span>
+                    <span>·</span>
+                    <span>Batch: {batchSentCount}/{BATCH_CAP}</span>
+                    <label className="inline-flex items-center gap-1">
+                      <span>· Cap:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={DAILY_CAP_HARD_MAX}
+                        value={dailyCap}
+                        onChange={(e) => setDailyCap(clampDailyCap(Number(e.target.value)))}
+                        className="w-12 rounded-[6px] border border-slate-200 px-1.5 py-0.5 text-[12px] font-semibold text-[#131b2e]"
+                      />
+                    </label>
+                  </>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1923,7 +1952,7 @@ export function WhatsAppOutreachModule(props: Partial<ModuleViewProps>) {
 
           {/* Official API Action Bar */}
           <section className="rounded-[12px] border border-slate-200/90 bg-white p-4 space-y-3">
-            {quietHoursActive && (
+            {!isAdmin && quietHoursActive && (
               <div className="rounded-[8px] border border-amber-200 bg-amber-50 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-amber-900">
                 <span>Quiet Hours (9 PM – 8:30 AM) active.</span>
                 <label className="inline-flex items-center gap-1.5 font-medium cursor-pointer">
